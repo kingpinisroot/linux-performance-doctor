@@ -1,0 +1,359 @@
+"""Frontend integration tests.
+
+The view-model logic is pure Python and always runs. Widget-building tests are
+skipped when GTK4/Libadwaita are unavailable (e.g. CI on the CLI matrix), but
+execute locally so the native UI is still verified on GTK-capable hosts.
+"""
+from __future__ import annotations
+import json
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from linux_performance_doctor import cli
+from linux_performance_doctor.gui import viewmodel as vm
+from linux_performance_doctor.gui.compat import have_gtk
+
+GTK = have_gtk()
+
+
+def sample_snapshot():
+    """A snapshot shaped exactly like `cli.scan()` output with thresholds tripped."""
+    data = {
+        'schema_version': '1.1', 'generated_at': '2026-11-30T00:00:00+00:00',
+        'sample_interval_seconds': 2.0,
+        'modules': {name: {'status': 'ok', 'limitations': []} for name in (
+            'cpu', 'processes', 'memory_swap', 'filesystems', 'io', 'sensors', 'systemd_services')},
+        'cpu': {'cpu_percent': 91, 'interval_seconds': 2.0, 'process_count_sampled': 128,
+                'process_status': 'ok', 'process_limitations': [],
+                'processes_by_cpu': [{'pid': 123, 'name': 'worker', 'cpu_percent_one_core': 42.0, 'rss_bytes': 4096}],
+                'processes_by_rss': [{'pid': 7, 'name': 'cache', 'rss_bytes': 2048}]},
+        'memory': {'memory_total_bytes': 16000, 'memory_available_bytes': 800,
+                   'memory_used_percent': 95, 'swap_total_bytes': 2000,
+                   'swap_free_bytes': 200, 'swap_used_percent': 90,
+                   'swap_pages_in': 2, 'swap_pages_out': 0},
+        'filesystems': {'status': 'ok',
+                        'filesystems': [{'mountpoint': '/', 'filesystem': 'ext4', 'device': '/dev/sda1',
+                                         'used_percent': 91, 'inodes_used_percent': 90,
+                                         'available_bytes': 1 << 30, 'inodes_available': 1000}]},
+        'io': {'status': 'ok', 'interval_seconds': 2.0,
+               'devices': [{'device': 'sda', 'read_bytes_per_second': 1048576,
+                            'write_bytes_per_second': 524288}], 'limitations': []},
+        'sensors': {'status': 'ok', 'sensors': [{'name': 'cpu-thermal', 'temperature_c': 95.0}]},
+        'services': {'status': 'ok', 'services': [
+            {'unit': 'bad.service', 'load': 'loaded', 'active': 'failed', 'sub': 'failed',
+             'description': 'Broken unit'}]},
+    }
+    data['findings'] = cli.diagnose(data)
+    return data
+
+
+class ViewmodelTests(unittest.TestCase):
+    def setUp(self):
+        self.snapshot = sample_snapshot()
+
+    def test_summary_reports_attention_and_counts(self):
+        summary = vm.summary(self.snapshot)
+        self.assertEqual(summary['title'], 'Attention needed')
+        self.assertIn('findings', summary['subtitle'])
+        self.assertEqual(summary['generated_at'], self.snapshot['generated_at'])
+
+    def test_summary_healthy_when_no_findings(self):
+        self.snapshot['findings'] = []
+        summary = vm.summary(self.snapshot)
+        self.assertEqual(summary['title'], 'Healthy')
+
+    def test_dashboard_gauges_are_normalised_and_labelled(self):
+        data = vm.dashboard(self.snapshot)
+        labels = {g['label']: g for g in data['gauges']}
+        self.assertEqual(labels['CPU']['text'], '91.0%')
+        self.assertEqual(labels['Memory']['text'], '95.0%')
+        self.assertEqual(labels['Swap']['text'], '90.0%')
+        # gauges now carry the raw 0-100 percent (widgets divide by 100).
+        self.assertTrue(0 <= labels['CPU']['value'] <= 100)
+        self.assertEqual(labels['CPU']['value'], 91.0)
+
+    def test_dashboard_carries_top_findings_and_limitations(self):
+        data = vm.dashboard(self.snapshot)
+        self.assertLessEqual(len(data['findings']), 5)
+        self.assertTrue(all({'severity_label', 'title', 'evidence'} <= set(f) for f in data['findings']))
+        # Snapshot reports every module ok, so no limitations on the dashboard.
+        self.assertEqual(data['limitations'], [])
+
+    def test_dashboard_surfaces_limitations_when_present(self):
+        self.snapshot['modules']['sensors'] = {'status': 'partial', 'limitations': ['one sensor unreadable']}
+        self.snapshot['modules']['io'] = {'status': 'unavailable', 'limitations': ['diskstats unreadable']}
+        data = vm.dashboard(self.snapshot)
+        self.assertIn('one sensor unreadable', data['limitations'])
+        self.assertIn('diskstats unreadable', data['limitations'])
+
+    def test_diagnostics_groups_by_severity_warning_before_unknown(self):
+        self.snapshot['findings'].append({
+            'metric': 'io', 'severity': 'unknown', 'threshold': 'module status is ok',
+            'evidence': 'unavailable', 'explanation': 'no data', 'suggestion': 'retry',
+            'impact': 'cannot assess', 'uncertainty': 'partial'})
+        groups = vm.diagnostics(self.snapshot)
+        self.assertEqual([g['severity'] for g in groups], ['warning', 'unknown'])
+        for group in groups:
+            self.assertTrue(all('severity_label' in row and 'suggestion' in row for row in group['rows']))
+
+    def test_diagnostics_empty_returns_no_groups(self):
+        self.snapshot['findings'] = []
+        self.assertEqual(vm.diagnostics(self.snapshot), [])
+
+    def test_resources_lists_gauges_details_temperatures_and_filesystems(self):
+        data = vm.resources(self.snapshot)
+        self.assertEqual({g['label'] for g in data['gauges']},
+                         {'CPU utilisation', 'Memory used', 'Swap used'})
+        detail_labels = {label for label, _ in data['details']}
+        self.assertIn('Processes sampled', detail_labels)
+        self.assertIn('Swap pages in / out', detail_labels)
+        self.assertEqual(data['temperatures'][0]['text'], '95.0 °C')
+        self.assertEqual(data['filesystems'][0]['title'], '/')
+        self.assertIn('space 91.0%', data['filesystems'][0]['space'])
+        self.assertIn('inodes 90.0%', data['filesystems'][0]['inodes'])
+
+    def test_resources_reports_unavailable_io_and_missing_temperatures(self):
+        self.snapshot['io'] = {'status': 'unavailable', 'devices': None, 'interval_seconds': 2.0}
+        self.snapshot['sensors'] = {'status': 'unavailable', 'sensors': [], 'limitations': ['none']}
+        data = vm.resources(self.snapshot)
+        self.assertFalse(data['io_available'])
+        self.assertEqual(data['temperatures'], [])
+        self.assertEqual(data['io'], [])
+
+    def test_resources_handles_missing_values_without_raising(self):
+        self.snapshot['memory'] = {}
+        self.snapshot['filesystems'] = {'status': 'unavailable', 'filesystems': []}
+        data = vm.resources(self.snapshot)
+        self.assertEqual(data['gauges'][1]['text'], 'unavailable')
+        self.assertEqual(data['filesystems'], [])
+
+    def test_process_tables_shape_cpu_and_rss_rows(self):
+        tables = vm.process_tables(self.snapshot)
+        self.assertEqual(tables['by_cpu'][0]['name'], 'worker')
+        self.assertEqual(tables['by_cpu'][0]['cpu'], '42.0%')
+        self.assertEqual(tables['by_rss'][0]['rss'], '2.0 KiB')
+
+    def test_services_page_shape_for_failed_units(self):
+        data = vm.services(self.snapshot)
+        self.assertEqual(data['status'], 'ok')
+        self.assertEqual(data['rows'][0]['unit'], 'bad.service')
+        self.assertEqual(data['rows'][0]['state'], 'loaded / failed / failed')
+
+    def test_services_reports_unavailable_when_systemd_missing(self):
+        self.snapshot['services'] = {'status': 'unavailable', 'services': None,
+                                     'limitations': ['systemctl not found']}
+        self.snapshot['modules']['systemd_services'] = {'status': 'unavailable', 'limitations': ['systemctl not found']}
+        data = vm.services(self.snapshot)
+        self.assertEqual(data['status'], 'unavailable')
+        self.assertEqual(data['rows'], [])
+        self.assertIn('systemctl not found', data['limitations'])
+
+    def test_report_text_renders_version_findings_and_suggestions(self):
+        text = vm.report_text(self.snapshot)
+        self.assertIn('Linux Performance Doctor', text)
+        # GUI report now matches the CLI's canonical format byte-for-byte.
+        self.assertIn('CPU: 91% busy', text)
+        self.assertIn('Sample windows:', text)
+        self.assertIn('Module status:', text)
+        self.assertIn('[WARNING] CPU', text)
+        self.assertIn('Suggestion:', text)
+
+    def test_bytes_formatting_covers_common_units(self):
+        self.assertEqual(vm._bytes(None), 'unavailable')
+        self.assertEqual(vm._bytes(0), '0.0 B')
+        self.assertEqual(vm._bytes(2 * 1024), '2.0 KiB')
+        self.assertEqual(vm._bytes(3 * 1024 ** 3), '3.0 GiB')
+
+
+@unittest.skipUnless(GTK, 'GTK4/Libadwaita typelibs unavailable; skipping widget tests')
+class PageWidgetTests(unittest.TestCase):
+    def setUp(self):
+        import gi
+        gi.require_version('Gtk', '4.0')
+        gi.require_version('Adw', '1')
+        from gi.repository import Gtk, Adw
+        if not Gtk.is_initialized():
+            Gtk.init()
+        if not Adw.is_initialized():
+            Adw.init()
+        self.snapshot = sample_snapshot()
+
+    def _build(self, module, attr):
+        from gi.repository import Adw
+        page = getattr(module, attr)()
+        page.populate(self.snapshot)
+        self.assertTrue(isinstance(page, Adw.Bin))
+        self.assertIsNotNone(page.get_child())
+        return page
+
+    def test_dashboard_page_populates(self):
+        from linux_performance_doctor.gui.pages import dashboard
+        self._build(dashboard, 'DashboardPage')
+
+    def test_diagnostics_page_populates_and_groups(self):
+        from linux_performance_doctor.gui.pages import diagnostics
+        self._build(diagnostics, 'DiagnosticsPage')
+
+    def test_resources_page_populates_tables_and_gauges(self):
+        from linux_performance_doctor.gui.pages import resources
+        self._build(resources, 'ResourcesPage')
+
+    def test_services_page_handles_failed_and_unavailable(self):
+        from linux_performance_doctor.gui.pages import services
+        self._build(services, 'ServicesPage')
+        snapshot = sample_snapshot()
+        snapshot['services'] = {'status': 'unavailable', 'services': None, 'limitations': ['none']}
+        snapshot['modules']['systemd_services'] = {'status': 'unavailable', 'limitations': ['none']}
+        from linux_performance_doctor.gui.pages import services as svc
+        page = svc.ServicesPage()
+        page.populate(snapshot)
+        self.assertIsNotNone(page.get_child())
+
+    def test_reports_page_exports_text_and_json(self):
+        from linux_performance_doctor.gui.pages import reports
+        page = self._build(reports, 'ReportsPage')
+        self.assertIn('Linux Performance Doctor', page.export_text(self.snapshot))
+        parsed = json.loads(page.export_json(self.snapshot))
+        self.assertEqual(parsed['schema_version'], self.snapshot['schema_version'])
+        self.assertEqual(parsed['findings'][0]['severity'], 'warning')
+
+
+@unittest.skipUnless(GTK, 'GTK4/Libadwaita typelibs unavailable; skipping backend loop test')
+class ScanBridgeLoopTests(unittest.TestCase):
+    def test_callback_delivered_on_main_thread_via_idle_add(self):
+        from linux_performance_doctor.gui.backend import ScanBridge
+        from gi.repository import GLib
+        loop = GLib.MainLoop()
+
+        bridge = ScanBridge(interval=0.1)
+        delivered: dict = {}
+
+        def success(snapshot):
+            delivered['snapshot'] = snapshot
+            delivered['thread'] = threading.current_thread()
+            loop.quit()
+
+        def error(message):
+            delivered['error'] = message
+            loop.quit()
+
+        self.assertTrue(bridge.start(success, error))
+        self.assertFalse(bridge.start(success, error))  # second start refused
+        GLib.timeout_add(15000, loop.quit)  # watchdog so the suite cannot hang
+        loop.run()
+        self.assertIn('snapshot', delivered)
+        # The callback must run on the main loop thread, never the worker.
+        self.assertIsNot(delivered['thread'], bridge._thread)
+        self.assertFalse(bridge.busy())
+
+    def test_scan_runs_off_main_thread_and_failure_reaches_error_callback(self):
+        from linux_performance_doctor.gui.backend import ScanBridge
+        from gi.repository import GLib
+        loop = GLib.MainLoop()
+        delivered: dict = {}
+        bridge = ScanBridge(interval=0.1)
+
+        def run_bridge():
+            def success(snapshot):
+                delivered['ok'] = snapshot
+                GLib.idle_add(loop.quit)
+            def error(message):
+                delivered['error'] = message
+                GLib.idle_add(loop.quit)
+            bridge.start(success, error)
+
+        with patch.object(cli, 'scan', side_effect=RuntimeError('boom')):
+            worker = threading.Thread(target=run_bridge, daemon=True)
+            worker.start()
+            GLib.timeout_add(15000, loop.quit)  # watchdog
+            loop.run()
+            worker.join(timeout=1.0)
+        self.assertIn('error', delivered)
+        self.assertIn('RuntimeError: boom', delivered['error'])
+        # The worker thread (not the main thread) invoked cli.scan.
+        self.assertIsNot(bridge._thread, threading.current_thread())
+
+    def test_shutdown_cancels_a_pending_posted_callback(self):
+        from linux_performance_doctor.gui.backend import ScanBridge
+        from gi.repository import GLib
+        loop = GLib.MainLoop()
+        bridge = ScanBridge()
+        delivered: dict = {}
+
+        # A posted-but-not-yet-run callback, as if a scan had just finished.
+        bridge._posted_id = GLib.idle_add(lambda: delivered.update(ok=True) or loop.quit())
+        bridge.shutdown()
+        bridge.shutdown()  # idempotent: a second call must not raise
+        GLib.timeout_add(500, loop.quit)  # let the main loop run; nothing should fire
+        loop.run()
+        self.assertEqual(delivered, {})
+
+        # A scan that completes after shutdown() is dropped, never delivered.
+        late = ScanBridge(interval=0.1)
+        late.shutdown()
+        late.start(lambda s: delivered.update(ok=True), lambda m: delivered.update(err=m))
+        late._thread.join(timeout=2.0)
+        self.assertEqual(delivered, {})
+        self.assertFalse(late.busy())
+
+
+@unittest.skipUnless(GTK, 'GTK4/Libadwaita required')
+class WindowIntegrationTests(unittest.TestCase):
+    """Exercises the real MainWindow wiring: sidebar action -> scan -> pages."""
+
+    @classmethod
+    def setUpClass(cls):
+        import gi
+        gi.require_version('Gtk', '4.0')
+        gi.require_version('Adw', '1')
+        from gi.repository import Gtk, Adw, Gio, GLib
+        if not Gtk.is_initialized():
+            Gtk.init()
+        if not Adw.is_initialized():
+            Adw.init()
+        cls.Gio = Gio
+        cls.GLib = GLib
+        from linux_performance_doctor.gui.window import MainWindow
+        cls.MainWindow = MainWindow
+        cls.app = Adw.Application(
+            application_id='io.github.kingpinisroot.LinuxPerformanceDoctor.Tests',
+            flags=Gio.ApplicationFlags.NON_UNIQUE)
+
+    def test_scan_action_populates_every_page_and_reports(self):
+        win = self.MainWindow(self.app)
+        win.present()
+        win.activate_action('win.scan', None)
+        deadline = time.monotonic() + 15.0
+        while win.snapshot is None and time.monotonic() < deadline:
+            # drive the main loop until the bridge posts its result
+            self.GLib.main_context_default().iteration(may_block=True)
+        self.assertIsNotNone(win.snapshot)
+        for key, page in win.pages.items():
+            self.assertIsNotNone(page.get_child(), f'{key} page is empty')
+        reports = win.pages['reports']
+        self.assertIn('Linux Performance Doctor', reports.export_text(win.snapshot))
+        self.assertEqual(
+            json.loads(reports.export_json(win.snapshot))['schema_version'],
+            win.snapshot['schema_version'])
+        self.assertTrue(win.status.get_text().startswith('Snapshot collected'))
+        # every sidebar section can be activated without raising
+        for position in range(len(win.sidebar_selection.get_model())):
+            win._on_section_activated(None, position)
+
+    def test_export_save_failure_shows_error_status(self):
+        from unittest.mock import MagicMock
+        win = self.MainWindow(self.app)
+        win.snapshot = sample_snapshot()
+        win.pages["reports"].populate(sample_snapshot())
+        # Stub the dialog so save_finish raises OSError, simulating a bad path.
+        dialog = MagicMock()
+        dialog.save_finish.side_effect = OSError("disk full")
+        win._on_save_response(dialog, None, ("content", "text"))
+        self.assertIn("Could not save report", win.status.get_text())
+        self.assertIn("disk full", win.status.get_text())
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,9 @@
+/* Only structural polish that Adwaita's named classes do not cover.
+   No custom colours: light and dark modes are handled by Libadwaita. */
+.navigation-sidebar row {
+  padding: 8px 12px;
+}
+
+.navigation-sidebar row:selected {
+  font-weight: 600;
+}

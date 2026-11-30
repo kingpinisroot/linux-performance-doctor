@@ -41,10 +41,17 @@ dependencies = []
 dev = [
   "pytest>=8.0",
 ]
+# GUI runtime. PyGObject is the only Python requirement; GTK4 and Libadwaita
+# must be installed at the OS level (see docs/architecture.md) and are not
+# pip-installable.
+desktop = [
+  "PyGObject>=3.50",
+]
 
 [project.scripts]
 lpdoctor = "linux_performance_doctor.cli:main"
 linux-performance-doctor = "linux_performance_doctor.cli:main"
+lpdoctor-gui = "linux_performance_doctor.gui.__main__:main"
 
 [project.urls]
 Homepage = "https://github.com/kingpinisroot/linux-performance-doctor"
