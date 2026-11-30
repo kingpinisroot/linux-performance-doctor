@@ -1,0 +1,201 @@
+/* Linux Performance Doctor 0.3.0 — visual identity stylesheet.
+   Structural styling beyond Adwaita's named classes. Colours always come
+   from theme symbolic colors (@accent_bg_color, @accent_color, @warning_color,
+   @error_color, @success_color, @theme_fg_color), so light and dark modes
+   both render correctly without Python-side colour logic. Accent keys can be
+   overridden at runtime by identity.accent_css() named-colour providers. */
+
+/* --- window chrome ------------------------------------------------------- */
+
+/* Roomier sidebar with an inset feel; the brand block sits at the top. */
+.navigation-sidebar row {
+  padding: 9px 12px;
+  border-radius: 8px;
+  margin: 1px 4px;
+}
+
+.navigation-sidebar row:selected {
+  font-weight: 600;
+}
+
+/* --- brand ---------------------------------------------------------------- */
+
+.brand-mark {
+  /* compact pulse mark; keeps intrinsic colour on both themes */
+}
+
+.brand-title {
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.brand-sub {
+  font-size: 82%;
+  opacity: 0.72;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+/* --- utilisation gauges ---------------------------------------------------- */
+/* Gtk.ProgressBar whose fill follows the view model band. */
+
+progressbar.util-bar > trough {
+  min-height: 8px;
+  border-radius: 4px;
+}
+
+progressbar.util-bar > trough > progress {
+  min-height: 8px;
+  border-radius: 4px;
+  background-color: @accent_bg_color;
+}
+
+progressbar.util-bar.elevated > trough > progress {
+  background-color: @warning_color;
+}
+
+progressbar.util-bar.critical > trough > progress {
+  background-color: @error_color;
+}
+
+/* --- health hero ------------------------------------------------------------ */
+
+.hero {
+  border-radius: 16px;
+  padding: 10px 6px;
+}
+
+.hero .hero-icon {
+  color: @accent_color;
+}
+
+.hero-healthy .hero-icon {
+  color: @success_color;
+}
+
+.hero-attention .hero-icon {
+  color: @warning_color;
+}
+
+.hero-critical .hero-icon {
+  color: @error_color;
+}
+
+.hero-incomplete .hero-icon {
+  color: alpha(@theme_fg_color, 0.65);
+}
+
+/* Subtle accent wash instead of a flat card: state colours come from the
+   theme named colors, so the tint adapts to light and dark automatically. */
+.hero.hero-healthy {
+  background-color: alpha(@success_color, 0.10);
+  color: @card_fg_color;
+}
+
+.hero.hero-attention {
+  background-color: alpha(@warning_color, 0.11);
+  color: @card_fg_color;
+}
+
+.hero.hero-critical {
+  background-color: alpha(@error_color, 0.11);
+  color: @card_fg_color;
+}
+
+.hero.hero-incomplete {
+  background-color: alpha(@accent_bg_color, 0.07);
+  color: @card_fg_color;
+}
+
+/* --- quick-stat tiles -------------------------------------------------------- */
+
+.stat-tile {
+  border-radius: 12px;
+  background-color: alpha(@theme_fg_color, 0.055);
+  padding: 12px 6px;
+  margin: 2px;
+}
+
+.stat-tile .stat-value {
+  font-size: 135%;
+  font-weight: 700;
+}
+
+.stat-tile .stat-value.ok   { color: @success_color; }
+.stat-tile .stat-value.elevated { color: @warning_color; }
+.stat-tile .stat-value.critical { color: @error_color; }
+.stat-tile .stat-value.unknown  { color: alpha(@theme_fg_color, 0.65); }
+
+/* --- status chips ------------------------------------------------------------ */
+
+.chip {
+  padding: 2px 10px;
+  border-radius: 9999px;
+  font-weight: 600;
+}
+
+.chip.warning {
+  background-color: alpha(@warning_color, 0.18);
+  color: @warning_color;
+}
+
+.chip.error {
+  background-color: alpha(@error_color, 0.15);
+  color: @error_color;
+}
+
+.chip.ok {
+  background-color: alpha(@success_color, 0.15);
+  color: @success_color;
+}
+
+.chip.neutral {
+  background-color: alpha(@theme_fg_color, 0.10);
+  color: alpha(@theme_fg_color, 0.80);
+}
+
+/* --- text states -------------------------------------------------------------- */
+
+.success-text { color: @success_color; }
+.warning-text { color: @warning_color; }
+.error-text   { color: @error_color; }
+
+/* --- data-coverage tiles -------------------------------------------------------- */
+
+.coverage-tile {
+  border-radius: 12px;
+  background-color: alpha(@theme_fg_color, 0.06);
+  margin: 2px;
+  min-width: 86px;
+}
+
+.coverage-tile.dimmed {
+  opacity: 0.6;
+}
+
+/* --- tables ---------------------------------------------------------------------- */
+
+.columnview.data-table {
+  background-color: transparent;
+}
+
+/* --- report preview ---------------------------------------------------------------- */
+
+.report-preview > textview {
+  background-color: alpha(@theme_fg_color, 0.04);
+}
+
+/* --- appearance popover ---------------------------------------------------------- */
+
+.checkbutton.appearance-choice {
+  /* Adwaita renders indicator-less check buttons as flat pills already;
+     give them the segmented-control look and consistent padding. */
+  padding: 5px 14px;
+  border-radius: 8px;
+}
+
+/* --- scan pill ---------------------------------------------------------------------- */
+
+.scan-pill > label, .scan-pill > box {
+  font-weight: 700;
+}

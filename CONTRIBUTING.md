@@ -22,9 +22,12 @@ pip install -e ".[dev]"
 
 Run the test suite with `pytest -v`. Tests should use mocked or deterministic system fixtures where host state varies.
 
+GTK-dependent widget and window tests need `python3-gi`, `gir1.2-gtk-4.0`, `gir1.2-adw-1`, and a display. On a headless host, `scripts/run-tests.sh` starts Xvfb automatically, and `scripts/gui-smoke.sh` drives the real window and writes screenshots for review. Skipped GTK tests mean the GUI was **not** verified; the dedicated CI GUI job fails if any test is skipped.
+
 ## Submitting Changes
 
 1. Create a focused feature or fix branch from `main`.
 2. Add or update tests for changed behavior.
-3. Ensure `pytest -v` passes locally and CI passes on your pull request.
-4. Describe what changed, why, and any limitations or platform assumptions.
+3. Ensure `pytest -v` passes locally and CI passes on your pull request. For GUI changes, run `scripts/run-tests.sh` and `scripts/gui-smoke.sh`.
+4. For packaging changes, run `python -m build` and `python scripts/verify-wheel.py dist/*.whl`.
+5. Describe what changed, why, and any limitations or platform assumptions.

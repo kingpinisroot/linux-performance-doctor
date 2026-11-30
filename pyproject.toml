@@ -1,13 +1,14 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "linux-performance-doctor"
-version = "0.1.0"
+version = "0.3.0"
 description = "Standalone, read-only Linux system diagnostic CLI in Python with modular collectors and structured JSON output."
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [
   { name = "kingpinisroot" },
@@ -25,7 +26,6 @@ classifiers = [
   "Environment :: Console",
   "Intended Audience :: Developers",
   "Intended Audience :: System Administrators",
-  "License :: OSI Approved :: MIT License",
   "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
@@ -40,11 +40,19 @@ dependencies = []
 [project.optional-dependencies]
 dev = [
   "pytest>=8.0",
+  "build>=1.2",
+]
+# GUI runtime. PyGObject is the only Python requirement; GTK4 and Libadwaita
+# must be installed at the OS level (see docs/architecture.md) and are not
+# pip-installable.
+desktop = [
+  "PyGObject>=3.50",
 ]
 
 [project.scripts]
 lpdoctor = "linux_performance_doctor.cli:main"
 linux-performance-doctor = "linux_performance_doctor.cli:main"
+lpdoctor-gui = "linux_performance_doctor.gui.__main__:main"
 
 [project.urls]
 Homepage = "https://github.com/kingpinisroot/linux-performance-doctor"
@@ -53,6 +61,18 @@ Issues = "https://github.com/kingpinisroot/linux-performance-doctor/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+# Runtime resources that are not Python modules. These must be listed
+# explicitly, otherwise setuptools ships only .py files and the desktop
+# frontend loses its stylesheet, brand assets and icon-theme tree.
+[tool.setuptools.package-data]
+"linux_performance_doctor.gui" = [
+  "style.css",
+  "assets/*.svg",
+  "assets/*.png",
+  "icons/hicolor/256x256/apps/*",
+  "icons/hicolor/scalable/apps/*",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

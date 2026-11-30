@@ -62,6 +62,40 @@ def scan(interval=2.0):
     return data
 
 
+def report_text(data):
+    """Shared human-readable rendering of a snapshot for CLI and GUI output."""
+    lines = [f"Linux Performance Doctor {__version__} — {data['generated_at']}",
+             f"Sample windows: CPU/process {data['cpu']['interval_seconds']} s, then I/O {data['io']['interval_seconds']} s",
+             f"CPU: {data['cpu']['cpu_percent']}% busy",
+             "Top processes by CPU (one-core percent):"]
+    for p in data['cpu']['processes_by_cpu'][:5]:
+        lines.append(f"  {p['pid']:>7} {p['cpu_percent_one_core']:>6.1f}%  RSS {p['rss_bytes']} B  {p['name']}")
+    lines.append("Top processes by RSS:")
+    for p in data['cpu']['processes_by_rss'][:5]:
+        lines.append(f"  {p['pid']:>7} {p['rss_bytes']:>12} B  {p['name']}")
+    m = data['memory']
+    lines.append(f"Memory: {m['memory_used_percent']}% used; swap: {m['swap_used_percent']}% used; swap pages in/out: {m['swap_pages_in']}/{m['swap_pages_out']}")
+    lines.append("Filesystems:")
+    for fs in data['filesystems']['filesystems']:
+        lines.append(f"  {fs['mountpoint']}: space {fs['used_percent']}%, inodes {fs['inodes_used_percent']}%")
+    lines.append(f"I/O devices: {len(data['io']['devices'] or []) if data['io']['devices'] is not None else 'unavailable'}")
+    lines.append(f"Sensors: {len(data['sensors']['sensors'])}; failed services: {len(data['services']['services']) if data['services']['services'] is not None else 'unavailable'}")
+    lines.append("Module status:")
+    for name, module in data["modules"].items():
+        lines.append(f"  {name}: {module['status']}")
+        for limitation in module["limitations"]:
+            lines.append(f"    limitation: {limitation}")
+    lines.append("Findings:")
+    if not data["findings"]:
+        lines.append("  No configured thresholds were exceeded.")
+    for finding in data["findings"]:
+        lines.append(f"  [{finding['severity'].upper()}] {finding['metric']} — evidence: {finding['evidence']}; threshold: {finding['threshold']}")
+        lines.append(f"    {finding['explanation']} Suggestion: {finding['suggestion']} Impact: {finding['impact']}")
+        if finding["uncertainty"]:
+            lines.append(f"    Uncertainty: {finding['uncertainty']}")
+    return "\n".join(lines)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Local, read-only Linux performance snapshot")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -79,35 +113,7 @@ def main(argv=None):
     if args.json:
         print(json.dumps(data, indent=2, sort_keys=True))
     else:
-        print(f"Linux Performance Doctor {__version__} — {data['generated_at']}")
-        print(f"Sample windows: CPU/process {data['cpu']['interval_seconds']} s, then I/O {data['io']['interval_seconds']} s")
-        print(f"CPU: {data['cpu']['cpu_percent']}% busy")
-        print("Top processes by CPU (one-core percent):")
-        for p in data['cpu']['processes_by_cpu'][:5]:
-            print(f"  {p['pid']:>7} {p['cpu_percent_one_core']:>6.1f}%  RSS {p['rss_bytes']} B  {p['name']}")
-        print("Top processes by RSS:")
-        for p in data['cpu']['processes_by_rss'][:5]:
-            print(f"  {p['pid']:>7} {p['rss_bytes']:>12} B  {p['name']}")
-        m = data['memory']
-        print(f"Memory: {m['memory_used_percent']}% used; swap: {m['swap_used_percent']}% used; swap pages in/out: {m['swap_pages_in']}/{m['swap_pages_out']}")
-        print("Filesystems:")
-        for fs in data['filesystems']['filesystems']:
-            print(f"  {fs['mountpoint']}: space {fs['used_percent']}%, inodes {fs['inodes_used_percent']}%")
-        print(f"I/O devices: {len(data['io']['devices'] or []) if data['io']['devices'] is not None else 'unavailable'}")
-        print(f"Sensors: {len(data['sensors']['sensors'])}; failed services: {len(data['services']['services']) if data['services']['services'] is not None else 'unavailable'}")
-        print("Module status:")
-        for name, module in data["modules"].items():
-            print(f"  {name}: {module['status']}")
-            for limitation in module["limitations"]:
-                print(f"    limitation: {limitation}")
-        print("Findings:")
-        if not data["findings"]:
-            print("  No configured thresholds were exceeded.")
-        for finding in data["findings"]:
-            print(f"  [{finding['severity'].upper()}] {finding['metric']} — evidence: {finding['evidence']}; threshold: {finding['threshold']}")
-            print(f"    {finding['explanation']} Suggestion: {finding['suggestion']} Impact: {finding['impact']}")
-            if finding["uncertainty"]:
-                print(f"    Uncertainty: {finding['uncertainty']}")
+        print(report_text(data))
     return 0
 
 

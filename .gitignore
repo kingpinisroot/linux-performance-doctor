@@ -22,14 +22,22 @@ share/python-wheels/
 *.egg
 MANIFEST
 
-# Virtual environments
+# Virtual environments and local environment files
 .env
+.env.*
+!.env.example
 .venv
+.venv/
 env/
 venv/
 ENV/
 env.bak/
 venv.bak/
+
+# Local logs and runtime output
+*.log
+logs/
+smoke-shots/
 
 # Test, coverage, and static analysis caches
 .pytest_cache/
