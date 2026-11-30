@@ -301,7 +301,7 @@ def rich_snapshot() -> dict:
     data = json.loads(json.dumps({
         "schema_version": "1.1", "generated_at": _now_iso(),
         "sample_interval_seconds": 2.0,
-        "tool": {"name": "Linux Performance Doctor", "version": "0.1.0"},
+        "tool": {"name": "Linux Performance Doctor", "version": "0.2.0"},
         "modules": {name: {"status": "ok", "limitations": []} for name in (
             "cpu", "processes", "memory_swap", "filesystems", "io", "sensors",
             "systemd_services")},

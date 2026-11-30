@@ -17,7 +17,7 @@ def full_snapshot():
     data = {
         'schema_version': '1.1', 'generated_at': '2026-11-30T00:00:00+00:00',
         'sample_interval_seconds': 2.0,
-        'tool': {'name': 'Linux Performance Doctor', 'version': '0.1.0'},
+        'tool': {'name': 'Linux Performance Doctor', 'version': '0.2.0'},
         'modules': {name: {'status': 'ok', 'limitations': []} for name in (
             'cpu', 'processes', 'memory_swap', 'filesystems', 'io', 'sensors', 'systemd_services')},
         'cpu': {'cpu_percent': 91, 'interval_seconds': 2.0, 'process_count_sampled': 128,
@@ -255,7 +255,7 @@ class ReportMetaTests(unittest.TestCase):
         meta = vm.report_meta(self.snapshot)
         self.assertEqual(meta['schema_version'], '1.1')
         self.assertEqual(meta['tool_name'], 'Linux Performance Doctor')
-        self.assertEqual(meta['tool_version'], '0.1.0')
+        self.assertEqual(meta['tool_version'], '0.2.0')
         self.assertEqual(meta['interval_seconds'], 2.0)
         expected = datetime.fromisoformat(self.snapshot['generated_at']).astimezone().strftime('%Y-%m-%d %H:%M:%S')
         self.assertEqual(meta['generated_at_text'], expected)
