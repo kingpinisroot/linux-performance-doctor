@@ -53,6 +53,14 @@ MODULE_STATUS_ICON = {
 # Dashboard top-findings budget: summaries only, the rest lives in Diagnostics.
 DASHBOARD_FINDINGS_LIMIT = 3
 
+# Visual band thresholds per dashboard gauge; they mirror the diagnostic
+# engine's thresholds so both pages colour the same reading identically.
+GAUGE_THRESHOLDS: dict[str, tuple[float, float]] = {
+    "cpu_percent": (90.0, 60.0),
+    "memory_used_percent": (95.0, 60.0),
+    "swap_used_percent": (90.0, 60.0),
+}
+
 HISTORY_NOTE = "Point-in-time snapshot — historical samples are not collected."
 
 
@@ -98,14 +106,14 @@ def utilisation_state(value: Any, critical: float = 90.0, elevated: float = 60.0
     return "normal"
 
 
-def _gauge(label: str, value: Any) -> dict[str, Any]:
+def _gauge(label: str, value: Any, critical: float = 90.0, elevated: float = 60.0) -> dict[str, Any]:
     number, available = _percent(value)
     return {
         "label": label,
         "value": number,
         "available": available,
         "text": f"{number:.1f}%" if available else "unavailable",
-        "state": utilisation_state(value),
+        "state": utilisation_state(value, critical=critical, elevated=elevated),
     }
 
 
@@ -221,7 +229,7 @@ def dashboard(snapshot: dict[str, Any]) -> dict[str, Any]:
         "memory_used_percent": memory.get("memory_used_percent"),
         "swap_used_percent": memory.get("swap_used_percent"),
     }
-    gauges = [_gauge(label, values[key]) for key, label in DASHBOARD_GAUGES]
+    gauges = [_gauge(label, values[key], *GAUGE_THRESHOLDS[key]) for key, label in DASHBOARD_GAUGES]
     ordered = _sorted_findings(snapshot.get("findings") or [])
     counts = _severity_counts(snapshot.get("findings") or [])
     return {

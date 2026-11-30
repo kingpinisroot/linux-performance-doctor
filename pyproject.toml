@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "linux-performance-doctor"
-version = "0.1.0"
+version = "0.2.0"
 description = "Standalone, read-only Linux system diagnostic CLI in Python with modular collectors and structured JSON output."
 readme = "README.md"
 license = { file = "LICENSE" }

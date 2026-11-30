@@ -398,6 +398,19 @@ def _find_descendant(root, gtype):
     return None
 
 
+def _find_by_gtype_name(root, name):
+    """First descendant whose GType name matches, for internal Adw widgets."""
+    child = root.get_first_child()
+    while child is not None:
+        if type(child).__gtype__.name == name:
+            return child
+        found = _find_by_gtype_name(child, name)
+        if found is not None:
+            return found
+        child = child.get_next_sibling()
+    return None
+
+
 @unittest.skipUnless(GTK, 'GTK4/Libadwaita required')
 class WindowConfigurationTests(unittest.TestCase):
     """Pins the window structure: native controls, layout hierarchy, actions."""
@@ -478,11 +491,11 @@ class WindowConfigurationTests(unittest.TestCase):
         self.assertTrue(win.sidebar_header.get_show_end_title_buttons())
         self.assertTrue(win._header_scan_button.get_visible())
         win.split.set_show_content(True)
-        self.assertTrue(win._back_button.get_visible())
+        if win._back_button is not None:
+            self.assertTrue(win._back_button.get_visible())
         win.split.set_collapsed(False)
         self.assertFalse(win.sidebar_header.get_show_start_title_buttons())
         self.assertFalse(win.sidebar_header.get_show_end_title_buttons())
-        self.assertFalse(win._back_button.get_visible())
         self.assertFalse(win._header_scan_button.get_visible())
 
     def test_narrow_window_collapses_split_and_exposes_sidebar_controls(self):
@@ -500,14 +513,19 @@ class WindowConfigurationTests(unittest.TestCase):
         self.assertTrue(win._header_scan_button.get_visible())
         win.select_section(2)  # selecting a section reveals the content pane
         self.assertTrue(win.split.get_show_content())
-        self.assertTrue(win._back_button.get_visible())
+        if win._back_button is not None:
+            self.assertTrue(win._back_button.get_visible())
+        else:
+            # Adw >= 1.7 manages the back button itself (internal widget);
+            # it must be present in the header.
+            self.assertIsNotNone(_find_by_gtype_name(win.content_header,
+                                                     'AdwBackButton'))
         win.set_default_size(1200, 780)
         deadline = time.monotonic() + 3.0
         while win.split.get_collapsed() and time.monotonic() < deadline:
             context.iteration(may_block=True)
         self.assertFalse(win.split.get_collapsed(), 'split did not expand again')
         self.assertFalse(win.sidebar_header.get_show_end_title_buttons())
-        self.assertFalse(win._back_button.get_visible())
 
     def test_busy_scan_state_reflected_in_controls(self):
         win = self.MainWindow(self.app)

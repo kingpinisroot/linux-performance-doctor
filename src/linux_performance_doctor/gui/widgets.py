@@ -13,10 +13,6 @@ from typing import Any, Sequence
 
 from gi.repository import Adw, Gio, GObject, Gtk
 
-# Gtk.LevelBar offsets for the utilisation bands (fractions of 0..1).
-ELEVATED_OFFSET = 0.60
-CRITICAL_OFFSET = 0.90
-
 
 def action_row(title: str, subtitle: str | None = None, value: str | None = None) -> Adw.ActionRow:
     """A single preferences row; `value` is shown as a trailing label."""
@@ -59,22 +55,22 @@ def state_css(state: str) -> str:
 
 def gauge_row(label: str, value: float, text: str, available: bool = True,
               state: str = "normal") -> Adw.ActionRow:
-    """A utilisation row backed by a 0..1 Gtk.LevelBar; value is a 0-100 percent.
+    """A utilisation row backed by a fraction Gtk.ProgressBar; value is 0-100.
 
-    The bar carries offsets at the elevated/critical bands and the band's
-    stylesheet class, so the fill colour tracks severity in both themes.
-    Unavailable readings show an empty bar with the dimmed readout.
+    The bar carries the band's stylesheet class (``calm`` / ``elevated`` /
+    ``critical``), so the fill colour tracks severity in both themes without
+    relying on LevelBar offset internals. Unavailable readings show an empty
+    bar with the dimmed readout.
     """
     row = Adw.ActionRow(title=label)
-    bar = Gtk.LevelBar(min_value=0.0, max_value=1.0, value=(value / 100.0) if available else 0.0)
-    bar.add_offset_value("elevated", ELEVATED_OFFSET)
-    bar.add_offset_value("critical", CRITICAL_OFFSET)
+    bar = Gtk.ProgressBar(fraction=(value / 100.0) if available else 0.0)
     bar.set_size_request(170, -1)
+    bar.set_valign(Gtk.Align.CENTER)
     bar.add_css_class("util-bar")
-    bar.add_css_class(state if state in ("elevated", "critical") else "calm")
+    bar.add_css_class({"elevated": "elevated", "critical": "critical"}.get(state, "calm"))
     row.add_suffix(bar)
     value_label = Gtk.Label(label=text)
-    value_label.add_css_class("dim-label" if not available or state == "normal" else "monospace")
+    value_label.add_css_class("dim-label")
     value_label.set_size_request(96, -1)
     value_label.set_xalign(1.0)
     row.add_suffix(value_label)
@@ -251,6 +247,7 @@ def status_page(title: str, description: str = "", icon: str = "",
         button.add_css_class("suggested-action")
         button.add_css_class("pill")
         button.set_action_name(action_name)
+        button.set_halign(Gtk.Align.CENTER)
         button.set_margin_top(6)
         page.set_child(button)
     return page

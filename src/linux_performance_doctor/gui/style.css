@@ -1,7 +1,7 @@
 /* Linux Performance Doctor — structural polish beyond Adwaita's named classes.
-   Colours always come from theme symbolic colors (@warning_color, @error_color,
-   @success_color, @theme_fg_color), so light and dark modes both render
-   correctly without Python-side colour logic. */
+   Colours always come from theme symbolic colors (@accent_bg_color,
+   @warning_color, @error_color, @theme_fg_color), so light and dark modes
+   both render correctly without Python-side colour logic. */
 
 /* Sidebar */
 .navigation-sidebar row {
@@ -12,27 +12,24 @@
   font-weight: 600;
 }
 
-/* Utilisation gauges */
-/* GTK 4 renders a continuous LevelBar's fill as `block.filled`; the widget
-   carries `calm`, `elevated` or `critical` so the band colour tracks the
-   view model's state field. */
-levelbar.util-bar {
-  min-height: 6px;
-}
-
-levelbar.util-bar > block.filled {
+/* Utilisation gauges: Gtk.ProgressBar whose fill colour follows the view
+   model's band (`calm` / `elevated` / `critical` widget classes). */
+progressbar.util-bar > trough {
+  min-height: 8px;
   border-radius: 4px;
 }
 
-levelbar.util-bar.calm > block.filled {
-  background-color: alpha(@theme_fg_color, 0.55);
+progressbar.util-bar > trough > progress {
+  min-height: 8px;
+  border-radius: 4px;
+  background-color: @accent_bg_color;
 }
 
-levelbar.util-bar.elevated > block.filled {
+progressbar.util-bar.elevated > trough > progress {
   background-color: @warning_color;
 }
 
-levelbar.util-bar.critical > block.filled {
+progressbar.util-bar.critical > trough > progress {
   background-color: @error_color;
 }
 

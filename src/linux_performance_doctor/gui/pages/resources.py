@@ -150,13 +150,12 @@ class ResourcesPage(Adw.Bin):
         return limits
 
 
-def _fs_bar(fs: dict) -> Gtk.LevelBar:
+def _fs_bar(fs: dict) -> Gtk.ProgressBar:
     """Compact capacity bar used as an expander prefix."""
-    bar = Gtk.LevelBar(min_value=0.0, max_value=1.0, value=fs["space_value"] / 100.0)
-    bar.add_offset_value("elevated", 0.60)
-    bar.add_offset_value("critical", 0.90)
+    bar = Gtk.ProgressBar(fraction=fs["space_value"] / 100.0)
     bar.set_size_request(120, -1)
+    bar.set_valign(Gtk.Align.CENTER)
     bar.add_css_class("util-bar")
-    bar.add_css_class(fs["space_state"] if fs["space_state"] in ("elevated", "critical") else "calm")
+    bar.add_css_class({"elevated": "elevated", "critical": "critical"}.get(fs["space_state"], "calm"))
     return bar
 

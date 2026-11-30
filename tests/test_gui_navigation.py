@@ -159,6 +159,20 @@ class HealthAndDashboardTests(unittest.TestCase):
         expected = datetime.fromisoformat(self.snapshot['generated_at']).astimezone().strftime('%Y-%m-%d %H:%M:%S')
         self.assertEqual(data['generated_at_text'], expected)
 
+    def test_dashboard_and_resources_memory_bands_agree(self):
+        """The same reading must get the same band on both pages (93.6 % is
+        elevated against the engine's 95 % memory threshold, not critical)."""
+        self.snapshot['memory']['memory_used_percent'] = 93.6
+        dashboard_states = {g['label']: g['state'] for g in vm.dashboard(self.snapshot)['gauges']}
+        resources_states = {g['label']: g['state'] for g in vm.resources(self.snapshot)['gauges']}
+        self.assertEqual(dashboard_states['Memory'], 'elevated')
+        self.assertEqual(resources_states['Memory used'], 'elevated')
+        self.snapshot['memory']['memory_used_percent'] = 96.0
+        dashboard_states = {g['label']: g['state'] for g in vm.dashboard(self.snapshot)['gauges']}
+        resources_states = {g['label']: g['state'] for g in vm.resources(self.snapshot)['gauges']}
+        self.assertEqual(dashboard_states['Memory'], 'critical')
+        self.assertEqual(resources_states['Memory used'], 'critical')
+
 
 class UtilisationBandTests(unittest.TestCase):
     def test_bands_match_visual_thresholds(self):

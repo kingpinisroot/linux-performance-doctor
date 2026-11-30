@@ -73,7 +73,8 @@ class ServicesPage(Adw.Bin):
     @staticmethod
     def _unit_row(row_data: dict) -> Adw.ExpanderRow:
         row = Adw.ExpanderRow(title=row_data["unit"], subtitle=row_data["description"])
-        row.add_prefix(badge(row_data["active"], "error"))
+        failed = row_data["active"].lower() == "failed"
+        row.add_prefix(badge(row_data["active"], "error" if failed else "neutral"))
         row.add_row(action_row("Load state", row_data["load"]))
         row.add_row(action_row("Active state", row_data["active"]))
         row.add_row(action_row("Substate", row_data["sub"]))

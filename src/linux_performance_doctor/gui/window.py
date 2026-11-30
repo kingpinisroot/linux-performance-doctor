@@ -33,6 +33,10 @@ from .pages import reports as reports_mod
 
 NARROW_BREAKPOINT = "max-width: 700px"
 
+# libadwaita 1.7+ lets Adw.HeaderBar manage back navigation itself; on older
+# Adwaita (e.g. Ubuntu 24.04's 1.5) the narrow layout needs an explicit one.
+ADW_AUTO_BACK_BUTTON = (Adw.get_major_version() > 1 or Adw.get_minor_version() >= 7)
+
 
 def load_css() -> None:
     """Load the app stylesheet; a missing file is not fatal."""
@@ -135,6 +139,7 @@ class MainWindow(Adw.ApplicationWindow):
         toolbar.set_content(sidebar_box)
 
         page = Adw.NavigationPage(child=toolbar)
+        page.set_title("Linux Performance Doctor")
         return page
 
     def _on_row_setup(self, _factory: object, list_item: Gtk.ListItem) -> None:
@@ -189,17 +194,21 @@ class MainWindow(Adw.ApplicationWindow):
         bottom.append(self._spinner)
 
         self.content_header = Adw.HeaderBar()
-        self._header_title = Adw.WindowTitle(title=navigation.SECTIONS[0].title, subtitle="")
+        self._header_title = Adw.WindowTitle(title=navigation.SECTIONS[0].title,
+                                             subtitle="No scan yet")
         self.content_header.set_title_widget(self._header_title)
 
-        # Narrow layout only: back to the sidebar, and a scan entry point.
-        self._back_button = Gtk.Button()
-        self._back_button.set_icon_name("sidebar-show-symbolic")
-        self._back_button.add_css_class("flat")
-        self._back_button.set_tooltip_text("Show sidebar")
-        self._back_button.set_visible(False)
-        self._back_button.connect("clicked", self._on_back_clicked)
-        self.content_header.pack_start(self._back_button)
+        # Narrow layout only: back to the sidebar (when Adwaita does not
+        # provide it) and a scan entry point.
+        self._back_button: Gtk.Button | None = None
+        if not ADW_AUTO_BACK_BUTTON:
+            self._back_button = Gtk.Button()
+            self._back_button.set_icon_name("sidebar-show-symbolic")
+            self._back_button.add_css_class("flat")
+            self._back_button.set_tooltip_text("Show sidebar")
+            self._back_button.set_visible(False)
+            self._back_button.connect("clicked", self._on_back_clicked)
+            self.content_header.pack_start(self._back_button)
 
         self._header_scan_button = Gtk.Button()
         self._header_scan_button.set_child(
@@ -215,6 +224,7 @@ class MainWindow(Adw.ApplicationWindow):
         toolbar.set_content(self.stack)
 
         page = Adw.NavigationPage(child=toolbar)
+        page.set_title("Linux Performance Doctor")
         return page
 
     # -- actions -----------------------------------------------------------
@@ -266,7 +276,8 @@ class MainWindow(Adw.ApplicationWindow):
         # the sidebar header carries them only in the narrow layout.
         self.sidebar_header.set_show_start_title_buttons(collapsed)
         self.sidebar_header.set_show_end_title_buttons(collapsed)
-        self._back_button.set_visible(collapsed and split.get_show_content())
+        if self._back_button is not None:
+            self._back_button.set_visible(collapsed and split.get_show_content())
         self._header_scan_button.set_visible(collapsed)
 
     def _on_back_clicked(self, _button: Gtk.Button) -> None:
