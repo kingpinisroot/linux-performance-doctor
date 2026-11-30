@@ -34,6 +34,10 @@ def run(argv: list[str] | None = None) -> int:
         def do_startup(self) -> None:
             Gtk.Application.do_startup(self)
             Adw.init()
+            # Window-scoped actions; accelerators apply to the focused window.
+            self.set_accels_for_action("win.scan", ["<Primary>R", "F5"])
+            self.set_accels_for_action("win.export-text", ["<Primary>S"])
+            self.set_accels_for_action("win.export-json", ["<Primary><Shift>S"])
 
         def do_activate(self) -> None:
             if self.window is None:

@@ -1,15 +1,30 @@
-"""Snapshot-to-display logic. Pure dicts, no GTK, so it is trivially testable.
+"""Snapshot-to-presentation transforms. Pure dicts, no GTK, so it is trivially
+testable and shared by every page.
 
-Every page view renders one of these shapes verbatim. Missing data is never
-invented: an unavailable collector becomes an explicit empty state carrying its
-limitation strings.
+The view model is the only place that interprets a snapshot for display:
+pages render these shapes verbatim and contain no diagnostic logic of their
+own. Missing data is never invented — an unavailable collector becomes an
+explicit empty state carrying its limitation strings, and utilisation bands
+(``normal`` / ``elevated`` / ``critical``) are visual only; they never add or
+remove findings.
 """
 from __future__ import annotations
+
 from typing import Any
 
+from .format import (bytes_text as _bytes, percent_text, percent_value as _percent,
+                     rate_text as _rate, timestamp_text, unit_text)
+
+__all__ = [
+    "SEVERITY_ORDER", "SEVERITY_LABEL", "SEVERITY_CSS", "DASHBOARD_GAUGES",
+    "MODULE_LABELS", "summary", "health", "dashboard", "finding_row", "diagnostics",
+    "resources", "services", "process_tables", "report_meta", "report_text",
+    "timestamp_text",
+]
+
 SEVERITY_ORDER = ["warning", "unknown"]
-SEVERITY_LABEL = {"warning": "Warning", "unknown": "Unknown"}
-SEVERITY_CSS = {"warning": "warning", "unknown": "dim-label"}
+SEVERITY_LABEL = {"warning": "Warning", "unknown": "Incomplete data"}
+SEVERITY_CSS = {"warning": "warning", "unknown": "neutral"}
 
 # (key, label) shown on the dashboard as utilisation gauges.
 DASHBOARD_GAUGES = [
@@ -17,6 +32,28 @@ DASHBOARD_GAUGES = [
     ("memory_used_percent", "Memory"),
     ("swap_used_percent", "Swap"),
 ]
+
+# Scan modules in dashboard "data coverage" order, with human labels.
+MODULE_LABELS: list[tuple[str, str]] = [
+    ("cpu", "CPU"),
+    ("processes", "Processes"),
+    ("memory_swap", "Memory"),
+    ("filesystems", "Filesystems"),
+    ("io", "Disk I/O"),
+    ("sensors", "Sensors"),
+    ("systemd_services", "Services"),
+]
+
+MODULE_STATUS_ICON = {
+    "ok": "emblem-ok-symbolic",
+    "partial": "dialog-warning-symbolic",
+    "unavailable": "action-unavailable-symbolic",
+}
+
+# Dashboard top-findings budget: summaries only, the rest lives in Diagnostics.
+DASHBOARD_FINDINGS_LIMIT = 3
+
+HISTORY_NOTE = "Point-in-time snapshot — historical samples are not collected."
 
 
 def _module_status(snapshot: dict[str, Any], name: str) -> str:
@@ -32,61 +69,176 @@ def _limitations(snapshot: dict[str, Any], *names: str) -> list[str]:
     return out
 
 
-def _percent(value: Any) -> tuple[float, bool]:
-    """Normalise a percent-like value; unavailable data yields (0.0, False)."""
-    if isinstance(value, (int, float)):
-        return max(0.0, min(100.0, float(value))), True
-    return 0.0, False
+def _severity_counts(findings: list[dict[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {"warning": 0, "unknown": 0}
+    for finding in findings:
+        severity = finding.get("severity")
+        if severity in counts:
+            counts[severity] += 1
+    return counts
 
 
-def _bytes(value: Any) -> str:
-    if not isinstance(value, (int, float)):
-        return "unavailable"
-    size = float(value)
-    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
-        if size < 1024.0:
-            return f"{size:.1f} {unit}"
-        size /= 1024.0
-    return f"{size:.1f} PiB"
+def _sorted_findings(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Warnings first, then incomplete-data entries, scan order preserved."""
+    ordered: list[dict[str, Any]] = []
+    for severity in SEVERITY_ORDER:
+        ordered.extend(f for f in findings if f.get("severity") == severity)
+    return ordered
 
 
-def _rate(value: Any) -> str:
-    if isinstance(value, (int, float)):
-        return f"{_bytes(value)}/s"
-    return "unavailable"
+def utilisation_state(value: Any, critical: float = 90.0, elevated: float = 60.0) -> str:
+    """Visual band for a 0-100 percent value; mirrors no diagnostic threshold."""
+    number, available = _percent(value)
+    if not available:
+        return "unknown"
+    if number >= critical:
+        return "critical"
+    if number >= elevated:
+        return "elevated"
+    return "normal"
+
+
+def _gauge(label: str, value: Any) -> dict[str, Any]:
+    number, available = _percent(value)
+    return {
+        "label": label,
+        "value": number,
+        "available": available,
+        "text": f"{number:.1f}%" if available else "unavailable",
+        "state": utilisation_state(value),
+    }
+
+
+def health(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Overall system health from findings only: attention > incomplete > healthy.
+
+    An empty snapshot (nothing collected) is never "healthy": without module
+    statuses there is nothing to base a healthy verdict on.
+    """
+    findings = snapshot.get("findings") or []
+    counts = _severity_counts(findings)
+    warnings, unknown = counts["warning"], counts["unknown"]
+    if warnings:
+        return {
+            "status": "attention", "title": "Attention needed",
+            "subtitle": f"{warnings} finding{'s' if warnings != 1 else ''} above configured thresholds",
+            "icon": "dialog-warning-symbolic", "css": "attention", "warnings": warnings,
+            "unknown": unknown,
+        }
+    if unknown:
+        return {
+            "status": "incomplete", "title": "Incomplete scan",
+            "subtitle": f"{unknown} module{'s' if unknown != 1 else ''} reported incomplete data",
+            "icon": "dialog-question-symbolic", "css": "incomplete", "warnings": warnings,
+            "unknown": unknown,
+        }
+    if not snapshot.get("modules"):
+        return {
+            "status": "incomplete", "title": "Incomplete scan",
+            "subtitle": "No scan data is available for this view",
+            "icon": "dialog-question-symbolic", "css": "incomplete", "warnings": warnings,
+            "unknown": unknown,
+        }
+    return {
+        "status": "healthy", "title": "Healthy",
+        "subtitle": "No configured thresholds were exceeded",
+        "icon": "emblem-ok-symbolic", "css": "healthy", "warnings": warnings,
+        "unknown": unknown,
+    }
 
 
 def summary(snapshot: dict[str, Any]) -> dict[str, Any]:
     """Health headline for the dashboard header: counts of open findings."""
-    findings = snapshot.get("findings") or []
-    warnings = sum(1 for f in findings if f.get("severity") == "warning")
-    unknown = sum(1 for f in findings if f.get("severity") == "unknown")
-    if warnings:
-        health, detail = "Attention needed", f"{warnings} finding{'s' if warnings != 1 else ''}"
-    elif unknown:
-        health, detail = "Incomplete scan", f"{unknown} unavailable module{'s' if unknown != 1 else ''}"
-    else:
-        health, detail = "Healthy", "No configured thresholds exceeded"
-    return {"title": health, "subtitle": detail, "generated_at": snapshot.get("generated_at", "")}
+    headline = health(snapshot)
+    return {
+        "title": headline["title"],
+        "subtitle": headline["subtitle"],
+        "generated_at": snapshot.get("generated_at", ""),
+        "status": headline["status"],
+        "icon": headline["icon"],
+        "css": headline["css"],
+    }
+
+
+def collectors(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    """Per-module collection status tiles for the dashboard."""
+    tiles = []
+    for key, label in MODULE_LABELS:
+        status = _module_status(snapshot, key)
+        tiles.append({
+            "key": key,
+            "label": label,
+            "status": status,
+            "status_label": {"ok": "OK", "partial": "Partial", "unavailable": "Unavailable"}[status],
+            "icon": MODULE_STATUS_ICON.get(status, MODULE_STATUS_ICON["unavailable"]),
+            "css": {"ok": "ok", "partial": "warning", "unavailable": "neutral"}.get(status, "neutral"),
+            "limitations": snapshot.get("modules", {}).get(key, {}).get("limitations") or [],
+        })
+    return tiles
+
+
+def temperature_overview(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Hottest readable sensor, or an explicit unavailable state."""
+    sensors = snapshot.get("sensors", {}).get("sensors") or []
+    readings = [s for s in sensors if isinstance(s.get("temperature_c"), (int, float))]
+    if not readings:
+        return {"available": False, "name": None, "value": None, "text": "unavailable", "state": "unknown"}
+    hottest = max(readings, key=lambda s: s["temperature_c"])
+    value = hottest["temperature_c"]
+    return {
+        "available": True,
+        "name": hottest.get("name", "sensor"),
+        "value": value,
+        "text": unit_text(value, "°C"),
+        "state": utilisation_state(value, critical=90.0, elevated=75.0),
+    }
+
+
+def storage_overview(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """The most-occupied measurable filesystem, or an explicit unavailable state."""
+    filesystems = snapshot.get("filesystems", {}).get("filesystems") or []
+    measurable = [fs for fs in filesystems if isinstance(fs.get("used_percent"), (int, float))]
+    if not measurable:
+        return {"available": False, "mountpoint": None, "value": 0.0, "text": "unavailable",
+                "free_text": "unavailable", "state": "unknown"}
+    worst = max(measurable, key=lambda fs: fs["used_percent"])
+    value = worst["used_percent"]
+    return {
+        "available": True,
+        "mountpoint": worst.get("mountpoint", "?"),
+        "value": max(0.0, min(100.0, float(value))),
+        "text": percent_text(value),
+        "free_text": f"{_bytes(worst.get('available_bytes'))} free",
+        "state": utilisation_state(value),
+    }
 
 
 def dashboard(snapshot: dict[str, Any]) -> dict[str, Any]:
-    """Gauge rows + the most severe findings for the dashboard page."""
+    """Gauge rows, concise findings and scan coverage for the dashboard page."""
     memory = snapshot.get("memory", {})
     values = {
         "cpu_percent": snapshot.get("cpu", {}).get("cpu_percent"),
         "memory_used_percent": memory.get("memory_used_percent"),
         "swap_used_percent": memory.get("swap_used_percent"),
     }
-    gauges = []
-    for key, label in DASHBOARD_GAUGES:
-        value, available = _percent(values[key])
-        # gauges carry a raw 0-100 percent; `text` keeps the familiar percent readout.
-        gauges.append({"label": label, "value": value,
-                       "text": f"{value:.1f}%" if available else "unavailable"})
-    findings = [f for f in snapshot.get("findings") or [] if f.get("severity") in SEVERITY_ORDER]
-    return {"gauges": gauges, "findings": [finding_row(f) for f in findings[:5]],
-            "limitations": _limitations(snapshot, "cpu", "processes", "memory_swap", "filesystems", "io", "sensors", "systemd_services")}
+    gauges = [_gauge(label, values[key]) for key, label in DASHBOARD_GAUGES]
+    ordered = _sorted_findings(snapshot.get("findings") or [])
+    counts = _severity_counts(snapshot.get("findings") or [])
+    return {
+        "health": health(snapshot),
+        "gauges": gauges,
+        "findings": [finding_row(f) for f in ordered[:DASHBOARD_FINDINGS_LIMIT]],
+        "findings_total": len(ordered),
+        "warnings": counts["warning"],
+        "unknowns": counts["unknown"],
+        "collectors": collectors(snapshot),
+        "temperature": temperature_overview(snapshot),
+        "storage": storage_overview(snapshot),
+        "generated_at_text": timestamp_text(snapshot.get("generated_at", "")),
+        "interval_seconds": snapshot.get("sample_interval_seconds"),
+        "limitations": _limitations(snapshot, "cpu", "processes", "memory_swap",
+                                    "filesystems", "io", "sensors", "systemd_services"),
+    }
 
 
 def finding_row(finding: dict[str, Any]) -> dict[str, Any]:
@@ -95,7 +247,7 @@ def finding_row(finding: dict[str, Any]) -> dict[str, Any]:
     return {
         "severity": severity,
         "severity_label": SEVERITY_LABEL.get(severity, severity.title()),
-        "severity_css": SEVERITY_CSS.get(severity, "dim-label"),
+        "severity_css": SEVERITY_CSS.get(severity, "neutral"),
         "title": finding.get("metric", "unknown"),
         "evidence": _evidence_text(finding.get("evidence")),
         "threshold": str(finding.get("threshold", "")),
@@ -120,7 +272,7 @@ def diagnostics(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
         rows = [finding_row(f) for f in findings if f.get("severity") == severity]
         if rows:
             groups.append({"severity": severity, "label": SEVERITY_LABEL[severity],
-                           "css": SEVERITY_CSS[severity], "rows": rows})
+                           "css": SEVERITY_CSS[severity], "count": len(rows), "rows": rows})
     return groups
 
 
@@ -132,9 +284,15 @@ def resources(snapshot: dict[str, Any]) -> dict[str, Any]:
     mem_value, mem_available = _percent(memory.get("memory_used_percent"))
     swap_value, swap_available = _percent(memory.get("swap_used_percent"))
     gauges = [
-        {"label": "CPU utilisation", "value": cpu_value, "text": f"{cpu_value:.1f}%" if cpu_available else "unavailable"},
-        {"label": "Memory used", "value": mem_value, "text": f"{mem_value:.1f}%" if mem_available else "unavailable"},
-        {"label": "Swap used", "value": swap_value, "text": f"{swap_value:.1f}%" if swap_available else "unavailable"},
+        {"label": "CPU utilisation", "value": cpu_value, "available": cpu_available,
+         "text": f"{cpu_value:.1f}%" if cpu_available else "unavailable",
+         "state": utilisation_state(cpu.get("cpu_percent"))},
+        {"label": "Memory used", "value": mem_value, "available": mem_available,
+         "text": f"{mem_value:.1f}%" if mem_available else "unavailable",
+         "state": utilisation_state(memory.get("memory_used_percent"), critical=95.0)},
+        {"label": "Swap used", "value": swap_value, "available": swap_available,
+         "text": f"{swap_value:.1f}%" if swap_available else "unavailable",
+         "state": utilisation_state(memory.get("swap_used_percent"))},
     ]
     details = [
         ("CPU sample window", f"{cpu.get('interval_seconds', 'unavailable')} s"),
@@ -146,19 +304,36 @@ def resources(snapshot: dict[str, Any]) -> dict[str, Any]:
     ]
     sensors = snapshot.get("sensors", {}).get("sensors") or []
     temperatures = [
-        {"label": s.get("name", "sensor"), "text": f"{s.get('temperature_c', 0):.1f} °C"} for s in sensors
+        {"label": s.get("name", "sensor"),
+         "text": unit_text(s.get("temperature_c"), "°C"),
+         "value": s.get("temperature_c"),
+         "state": utilisation_state(s.get("temperature_c"), critical=90.0, elevated=75.0)}
+        for s in sensors
     ]
-    filesystems = [
-        {"title": fs.get("mountpoint", "?"), "subtitle": f"{fs.get('filesystem', '?')} on {fs.get('device', '?')}",
-         "space": _percent_or_unavailable(fs.get("used_percent"), "space"),
-         "inodes": _percent_or_unavailable(fs.get("inodes_used_percent"), "inodes"),
-         "available": f"{_bytes(fs.get('available_bytes'))} free"}
-        for fs in snapshot.get("filesystems", {}).get("filesystems") or []
-    ]
+    filesystems = []
+    for fs in snapshot.get("filesystems", {}).get("filesystems") or []:
+        used_percent, used_available = _percent(fs.get("used_percent"))
+        inodes_percent, inodes_available = _percent(fs.get("inodes_used_percent"))
+        filesystems.append({
+            "title": fs.get("mountpoint", "?"),
+            "subtitle": f"{fs.get('filesystem', '?')} on {fs.get('device', '?')}",
+            "space": _percent_or_unavailable(fs.get("used_percent"), "space"),
+            "inodes": _percent_or_unavailable(fs.get("inodes_used_percent"), "inodes"),
+            "available": f"{_bytes(fs.get('available_bytes'))} free",
+            "space_value": used_percent,
+            "space_available": used_available,
+            "space_state": utilisation_state(fs.get("used_percent")),
+            "inodes_value": inodes_percent,
+            "inodes_available": inodes_available,
+            "inodes_text": percent_text(fs.get("inodes_used_percent")),
+        })
     io_devices = snapshot.get("io", {}).get("devices")
+    io_window = snapshot.get("io", {}).get("interval_seconds")
     io_rows = [{"device": d.get("device", "?"),
                 "read": _rate(d.get("read_bytes_per_second")),
-                "write": _rate(d.get("write_bytes_per_second"))} for d in io_devices or []]
+                "write": _rate(d.get("write_bytes_per_second")),
+                "read_value": d.get("read_bytes_per_second"),
+                "write_value": d.get("write_bytes_per_second")} for d in io_devices or []]
     sections = {
         "cpu": _module_status(snapshot, "cpu"),
         "processes": _module_status(snapshot, "processes"),
@@ -170,8 +345,11 @@ def resources(snapshot: dict[str, Any]) -> dict[str, Any]:
     return {"gauges": gauges, "details": details, "temperatures": temperatures,
             "filesystems": filesystems, "io": io_rows,
             "io_available": io_devices is not None,
+            "io_window_seconds": io_window,
             "sections": sections,
-            "limitations": _limitations(snapshot, "cpu", "processes", "memory_swap", "filesystems", "io", "sensors")}
+            "history_note": HISTORY_NOTE,
+            "limitations": _limitations(snapshot, "cpu", "processes", "memory_swap",
+                                        "filesystems", "io", "sensors")}
 
 
 def _percent_or_unavailable(value: Any, label: str) -> str:
@@ -182,12 +360,27 @@ def _percent_or_unavailable(value: Any, label: str) -> str:
 def services(snapshot: dict[str, Any]) -> dict[str, Any]:
     """Failed systemd units plus the collector's status and limitations."""
     module = snapshot.get("modules", {}).get("systemd_services", {})
-    rows = [
-        {"unit": s.get("unit", "?"), "description": s.get("description", ""),
-         "state": " / ".join(filter(None, [s.get("load"), s.get("active"), s.get("sub")]))}
-        for s in snapshot.get("services", {}).get("services") or []
-    ]
-    return {"status": module.get("status", "unavailable"), "rows": rows,
+    status = module.get("status", "unavailable")
+    rows = []
+    for unit in snapshot.get("services", {}).get("services") or []:
+        rows.append({
+            "unit": unit.get("unit", "?"),
+            "description": unit.get("description", ""),
+            "load": unit.get("load") or "—",
+            "active": unit.get("active") or "—",
+            "sub": unit.get("sub") or "—",
+            "state": " / ".join(filter(None, [unit.get("load"), unit.get("active"), unit.get("sub")])),
+        })
+    if status == "unavailable":
+        status_message = "systemd failed-unit data is unavailable"
+    elif rows:
+        status_message = f"systemd reports {len(rows)} failed unit{'s' if len(rows) != 1 else ''}"
+    else:
+        status_message = "systemd reports no failed service units"
+    return {"status": status, "status_label": {"ok": "OK", "partial": "Partial",
+                                               "unavailable": "Unavailable"}.get(status, status),
+            "status_message": status_message,
+            "count": len(rows), "rows": rows,
             "limitations": _limitations(snapshot, "systemd_services")}
 
 
@@ -202,7 +395,43 @@ def process_tables(snapshot: dict[str, Any]) -> dict[str, list[dict[str, str]]]:
     return {"by_cpu": by_cpu, "by_rss": by_rss}
 
 
+def report_meta(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Snapshot identity and coverage for the reports page."""
+    modules = snapshot.get("modules", {})
+    module_rows = [{"name": name, "label": label, "status": _module_status(snapshot, name)}
+                   for name, label in MODULE_LABELS]
+    ok_count = sum(1 for row in module_rows if row["status"] == "ok")
+    findings = snapshot.get("findings") or []
+    counts = _severity_counts(findings)
+    tool = snapshot.get("tool", {}) or {}
+    return {
+        "generated_at": snapshot.get("generated_at", ""),
+        "generated_at_text": timestamp_text(snapshot.get("generated_at", "")),
+        "schema_version": str(snapshot.get("schema_version", "unavailable")),
+        "tool_name": tool.get("name", "Linux Performance Doctor"),
+        "tool_version": str(tool.get("version", "unavailable")),
+        "interval_seconds": snapshot.get("sample_interval_seconds"),
+        "module_rows": module_rows,
+        "modules_total": len(module_rows),
+        "modules_ok": ok_count,
+        "findings_total": len(findings),
+        "warnings": counts["warning"],
+        "unknowns": counts["unknown"],
+    }
+
+
 def report_text(snapshot: dict[str, Any]) -> str:
-    """The CLI's human-readable report, reused verbatim so the format cannot drift."""
+    """The CLI's human-readable report, reused verbatim so the format cannot drift.
+
+    Snapshots that never came from a full scan (missing required sections) get
+    an explicit explanation instead of a renderer crash.
+    """
     from .. import cli
+    required = ("generated_at", "cpu", "memory", "filesystems", "io", "sensors",
+                "services", "modules", "findings")
+    missing = [key for key in required if key not in snapshot]
+    if missing:
+        return ("Report unavailable — this snapshot is missing: "
+                + ", ".join(sorted(missing))
+                + ". Run a new scan to produce a complete report.")
     return cli.report_text(snapshot)

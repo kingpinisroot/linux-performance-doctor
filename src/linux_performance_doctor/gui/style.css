@@ -1,9 +1,102 @@
-/* Only structural polish that Adwaita's named classes do not cover.
-   No custom colours: light and dark modes are handled by Libadwaita. */
+/* Linux Performance Doctor — structural polish beyond Adwaita's named classes.
+   Colours always come from theme symbolic colors (@warning_color, @error_color,
+   @success_color, @theme_fg_color), so light and dark modes both render
+   correctly without Python-side colour logic. */
+
+/* Sidebar */
 .navigation-sidebar row {
   padding: 8px 12px;
 }
 
 .navigation-sidebar row:selected {
   font-weight: 600;
+}
+
+/* Utilisation gauges */
+/* GTK 4 renders a continuous LevelBar's fill as `block.filled`; the widget
+   carries `calm`, `elevated` or `critical` so the band colour tracks the
+   view model's state field. */
+levelbar.util-bar {
+  min-height: 6px;
+}
+
+levelbar.util-bar > block.filled {
+  border-radius: 4px;
+}
+
+levelbar.util-bar.calm > block.filled {
+  background-color: alpha(@theme_fg_color, 0.55);
+}
+
+levelbar.util-bar.elevated > block.filled {
+  background-color: @warning_color;
+}
+
+levelbar.util-bar.critical > block.filled {
+  background-color: @error_color;
+}
+
+/* Health hero */
+.hero-healthy .hero-icon {
+  color: @success_color;
+}
+
+.hero-attention .hero-icon {
+  color: @warning_color;
+}
+
+.hero-incomplete .hero-icon {
+  color: alpha(@theme_fg_color, 0.65);
+}
+
+/* Status chips */
+.chip {
+  padding: 2px 10px;
+  border-radius: 9999px;
+  font-weight: 600;
+}
+
+.chip.warning {
+  background-color: alpha(@warning_color, 0.18);
+  color: @warning_color;
+}
+
+.chip.error {
+  background-color: alpha(@error_color, 0.15);
+  color: @error_color;
+}
+
+.chip.ok {
+  background-color: alpha(@success_color, 0.15);
+  color: @success_color;
+}
+
+.chip.neutral {
+  background-color: alpha(@theme_fg_color, 0.10);
+  color: alpha(@theme_fg_color, 0.80);
+}
+
+/* Highlighted text */
+.success-text {
+  color: @success_color;
+}
+
+.warning-text {
+  color: @warning_color;
+}
+
+.error-text {
+  color: @error_color;
+}
+
+/* Dashboard data-coverage tiles */
+.coverage-tile {
+  border-radius: 12px;
+  background-color: alpha(@theme_fg_color, 0.06);
+  margin: 2px;
+  min-width: 86px;
+}
+
+.coverage-tile.dimmed {
+  opacity: 0.6;
 }

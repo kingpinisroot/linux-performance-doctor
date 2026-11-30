@@ -338,9 +338,39 @@ class WindowIntegrationTests(unittest.TestCase):
             json.loads(reports.export_json(win.snapshot))['schema_version'],
             win.snapshot['schema_version'])
         self.assertTrue(win.status.get_text().startswith('Snapshot collected'))
-        # every sidebar section can be activated without raising
+        # every sidebar section can be selected without raising; selection,
+        # stack and header must agree afterwards
+        from linux_performance_doctor.gui import navigation
         for position in range(len(win.sidebar_selection.get_model())):
-            win._on_section_activated(None, position)
+            win.select_section(position)
+            self.assertEqual(win.stack.get_visible_child_name(),
+                             navigation.section_at(position).key)
+
+    def test_navigation_selection_drives_stack_and_header(self):
+        from linux_performance_doctor.gui import navigation
+        win = self.MainWindow(self.app)
+        for position, section in enumerate(navigation.SECTIONS):
+            win.sidebar_selection.set_selected(position)
+            self.assertEqual(win.stack.get_visible_child_name(), section.key)
+            self.assertEqual(win._header_title.get_title(), section.title)
+
+    def test_select_section_ignores_invalid_positions(self):
+        win = self.MainWindow(self.app)
+        win.select_section(1)
+        before = win.stack.get_visible_child_name()
+        for bad in (99, -1, 10 ** 6):
+            win.select_section(bad)
+        self.assertEqual(win.stack.get_visible_child_name(), before)
+        win.select_section_by_key('reports')
+        self.assertEqual(win.stack.get_visible_child_name(), 'reports')
+        win.select_section_by_key('no-such-section')
+        self.assertEqual(win.stack.get_visible_child_name(), 'reports')
+
+    def test_goto_section_action_accepts_string_parameter(self):
+        from gi.repository import GLib
+        win = self.MainWindow(self.app)
+        win.activate_action('win.goto-section', GLib.Variant.new_string('services'))
+        self.assertEqual(win.stack.get_visible_child_name(), 'services')
 
     def test_export_save_failure_shows_error_status(self):
         from unittest.mock import MagicMock
@@ -353,6 +383,168 @@ class WindowIntegrationTests(unittest.TestCase):
         win._on_save_response(dialog, None, ("content", "text"))
         self.assertIn("Could not save report", win.status.get_text())
         self.assertIn("disk full", win.status.get_text())
+
+
+def _find_descendant(root, gtype):
+    """First descendant widget of `gtype` via a depth-first child walk."""
+    child = root.get_first_child()
+    while child is not None:
+        if isinstance(child, gtype):
+            return child
+        found = _find_descendant(child, gtype)
+        if found is not None:
+            return found
+        child = child.get_next_sibling()
+    return None
+
+
+@unittest.skipUnless(GTK, 'GTK4/Libadwaita required')
+class WindowConfigurationTests(unittest.TestCase):
+    """Pins the window structure: native controls, layout hierarchy, actions."""
+
+    @classmethod
+    def setUpClass(cls):
+        import gi
+        gi.require_version('Gtk', '4.0')
+        gi.require_version('Adw', '1')
+        from gi.repository import Gtk, Adw, Gio, GLib
+        if not Gtk.is_initialized():
+            Gtk.init()
+        if not Adw.is_initialized():
+            Adw.init()
+        cls.Gtk = Gtk
+        cls.Adw = Adw
+        cls.GLib = GLib
+        from linux_performance_doctor.gui.window import MainWindow
+        cls.MainWindow = MainWindow
+        cls.app = Adw.Application(
+            application_id='io.github.kingpinisroot.LinuxPerformanceDoctor.Tests.Config',
+            flags=Gio.ApplicationFlags.NON_UNIQUE)
+
+    def test_window_is_native_application_window_with_sane_geometry(self):
+        win = self.MainWindow(self.app)
+        self.assertIsInstance(win, self.Adw.ApplicationWindow)
+        self.assertEqual(win.get_default_size(), (1200, 780))
+        self.assertEqual(win.get_size_request(), (360, 480))
+
+    def test_sidebar_page_keeps_its_header_bar(self):
+        """Regression: replacing the NavigationPage child used to discard the
+        sidebar header bar, which silently removed the window controls."""
+        win = self.MainWindow(self.app)
+        self.assertIsInstance(win.split, self.Adw.NavigationSplitView)
+        sidebar_page = win.split.get_sidebar()
+        self.assertIsInstance(sidebar_page, self.Adw.NavigationPage)
+        toolbar = sidebar_page.get_child()
+        self.assertIsInstance(toolbar, self.Adw.ToolbarView)
+        content = toolbar.get_content()
+        self.assertIsNotNone(content)
+        # ToolbarView has no top-bar getter; verify structurally that a real
+        # header bar sits inside the sidebar page (the window-controls host).
+        top_bar = _find_descendant(sidebar_page, self.Adw.HeaderBar)
+        self.assertIs(top_bar, win.sidebar_header)
+        # Wide layout: exactly one set of native window controls (content side).
+        self.assertFalse(win.sidebar_header.get_show_start_title_buttons())
+        self.assertFalse(win.sidebar_header.get_show_end_title_buttons())
+        self.assertTrue(win.content_header.get_show_end_title_buttons())
+
+    def test_content_page_holds_stack_between_header_and_status_bar(self):
+        win = self.MainWindow(self.app)
+        content_page = win.split.get_content()
+        self.assertIsInstance(content_page, self.Adw.NavigationPage)
+        toolbar = content_page.get_child()
+        self.assertIsInstance(toolbar, self.Adw.ToolbarView)
+        self.assertIs(toolbar.get_content(), win.stack)
+        self.assertIs(_find_descendant(content_page, self.Adw.HeaderBar),
+                      win.content_header)
+
+    def test_window_actions_are_installed(self):
+        # install_action() registers in the widget action muxer, which
+        # lookup_action() does not expose; activation is the observable
+        # contract (an unknown action raises GLib.Error).
+        from gi.repository import GLib
+        win = self.MainWindow(self.app)
+        win.activate_action('win.goto-section', GLib.Variant.new_string('reports'))
+        self.assertEqual(win.stack.get_visible_child_name(), 'reports')
+        win.activate_action('win.export-text', None)  # no snapshot yet
+        self.assertIn('Run a scan before exporting', win.status.get_text())
+        win.activate_action('win.export-json', None)
+        self.assertIn('Run a scan before exporting', win.status.get_text())
+        # win.scan existence is covered by the integration test that runs it.
+
+    def test_collapsed_layout_moves_window_controls_and_shows_helpers(self):
+        win = self.MainWindow(self.app)
+        win.split.set_collapsed(True)
+        self.assertTrue(win.sidebar_header.get_show_start_title_buttons())
+        self.assertTrue(win.sidebar_header.get_show_end_title_buttons())
+        self.assertTrue(win._header_scan_button.get_visible())
+        win.split.set_show_content(True)
+        self.assertTrue(win._back_button.get_visible())
+        win.split.set_collapsed(False)
+        self.assertFalse(win.sidebar_header.get_show_start_title_buttons())
+        self.assertFalse(win.sidebar_header.get_show_end_title_buttons())
+        self.assertFalse(win._back_button.get_visible())
+        self.assertFalse(win._header_scan_button.get_visible())
+
+    def test_narrow_window_collapses_split_and_exposes_sidebar_controls(self):
+        """Behavioral narrow-layout test: the registered breakpoint must collapse
+        the split below 700 px and hand native window controls to the sidebar."""
+        win = self.MainWindow(self.app)
+        win.present()
+        context = self.GLib.main_context_default()
+        deadline = time.monotonic() + 3.0
+        win.set_default_size(500, 700)
+        while not win.split.get_collapsed() and time.monotonic() < deadline:
+            context.iteration(may_block=True)
+        self.assertTrue(win.split.get_collapsed(), 'breakpoint did not collapse the split')
+        self.assertTrue(win.sidebar_header.get_show_end_title_buttons())
+        self.assertTrue(win._header_scan_button.get_visible())
+        win.select_section(2)  # selecting a section reveals the content pane
+        self.assertTrue(win.split.get_show_content())
+        self.assertTrue(win._back_button.get_visible())
+        win.set_default_size(1200, 780)
+        deadline = time.monotonic() + 3.0
+        while win.split.get_collapsed() and time.monotonic() < deadline:
+            context.iteration(may_block=True)
+        self.assertFalse(win.split.get_collapsed(), 'split did not expand again')
+        self.assertFalse(win.sidebar_header.get_show_end_title_buttons())
+        self.assertFalse(win._back_button.get_visible())
+
+    def test_busy_scan_state_reflected_in_controls(self):
+        win = self.MainWindow(self.app)
+        win._set_status('Scanning…', busy=True)
+        self.assertTrue(win._spinner.get_visible())
+        self.assertFalse(win._scan_button.get_sensitive())
+        win._set_status('done', busy=False)
+        self.assertFalse(win._spinner.get_visible())
+        self.assertTrue(win._scan_button.get_sensitive())
+
+
+@unittest.skipUnless(GTK, 'GTK4/Libadwaita required')
+class EmptyStateTests(unittest.TestCase):
+    """Pages must render explicit empty states for an empty snapshot."""
+
+    @classmethod
+    def setUpClass(cls):
+        import gi
+        gi.require_version('Gtk', '4.0')
+        gi.require_version('Adw', '1')
+        from gi.repository import Gtk, Adw
+        if not Gtk.is_initialized():
+            Gtk.init()
+        if not Adw.is_initialized():
+            Adw.init()
+
+    def test_pages_populate_without_raising_on_empty_snapshot(self):
+        from linux_performance_doctor.gui.pages import (dashboard, diagnostics,
+                                                        resources, services, reports)
+        for module, attr in ((dashboard, 'DashboardPage'),
+                             (diagnostics, 'DiagnosticsPage'),
+                             (resources, 'ResourcesPage'),
+                             (services, 'ServicesPage'),
+                             (reports, 'ReportsPage')):
+            page = getattr(module, attr)()
+            page.populate({})  # nothing collected at all
+            self.assertIsNotNone(page.get_child(), f'{attr} has no child')
 
 
 if __name__ == '__main__':

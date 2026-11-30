@@ -1,36 +1,46 @@
 """Main window: sidebar navigation, scan wiring, and export actions.
 
-GTK imports happen at module scope here; the app module only imports this file
-after ``compat.have_gtk()`` confirms the typelibs are present.
+Layout contract (the previous revision broke this):
+  * ``Adw.NavigationSplitView`` owns a sidebar page and a content page.
+  * Each page is ``Adw.NavigationPage(child=Adw.ToolbarView)`` where the
+    ToolbarView's top bar is that side's ``Adw.HeaderBar`` and its content
+    holds the real widgets. A NavigationPage child must never be replaced
+    after construction — doing so silently discarded the sidebar header bar
+    and with it the native window controls.
+  * Native window controls come from the header bars themselves: the content
+    header always shows them; the sidebar header shows them only while the
+    split is collapsed (narrow layout), so exactly one set is visible at a
+    time.
+
+GTK imports happen at module scope here; the app module only imports this
+file after ``compat.have_gtk()`` confirms the typelibs are present.
 """
 from __future__ import annotations
+
+import time
 from pathlib import Path
 
 from gi.repository import Gtk, Adw, Gdk, Gio, GLib
 
+from . import navigation
 from .backend import ScanBridge
+from . import viewmodel as vm
 from .pages import dashboard as dashboard_mod
 from .pages import diagnostics as diagnostics_mod
 from .pages import resources as resources_mod
 from .pages import services as services_mod
 from .pages import reports as reports_mod
 
-SECTIONS = [
-    ("dashboard", "Dashboard", "org.gnome.SystemMonitor-symbolic"),
-    ("diagnostics", "Diagnostics", "org.gnome.TextEditor-symbolic"),
-    ("resources", "System Resources", "org.gnome.Settings-system-symbolic"),
-    ("services", "Services", "system-run-symbolic"),
-    ("reports", "Reports", "document-save-symbolic"),
-]
+NARROW_BREAKPOINT = "max-width: 700px"
 
 
 def load_css() -> None:
-    """Load the small UI stylesheet; missing file is not fatal."""
+    """Load the app stylesheet; a missing file is not fatal."""
     css_path = Path(__file__).parent / "style.css"
     if not css_path.exists():
         return
     provider = Gtk.CssProvider()
-    provider.load_from_path(str(css_path))
+    provider.load_from_file(Gio.File.new_for_path(str(css_path)))
     display = Gdk.Display.get_default()
     if display is not None:
         Gtk.StyleContext.add_provider_for_display(
@@ -46,62 +56,85 @@ class MainWindow(Adw.ApplicationWindow):
         self.bridge = ScanBridge()
         self.snapshot: dict | None = None
         self.pages: dict[str, object] = {}
+        self._scan_started: float | None = None
 
         self.set_title("Linux Performance Doctor")
-        self.set_default_size(1100, 720)
+        self.set_default_size(1200, 780)
         self.set_size_request(360, 480)
 
         load_css()
         self._build_layout()
         self._install_actions()
+        self.select_section(0)
 
     # -- layout ------------------------------------------------------------
     def _build_layout(self) -> None:
         self.split = Adw.NavigationSplitView()
         self.split.set_sidebar(self._build_sidebar())
         self.split.set_content(self._build_content())
+        self.split.connect("notify::collapsed", self._on_collapsed_changed)
+        self.split.connect("notify::show-content", self._on_collapsed_changed)
 
         breakpoint = Adw.Breakpoint()
-        breakpoint.set_condition(Adw.BreakpointCondition.parse("max-width: 640px"))
+        breakpoint.set_condition(Adw.BreakpointCondition.parse(NARROW_BREAKPOINT))
         breakpoint.add_setter(self.split, "collapsed", True)
         self.add_breakpoint(breakpoint)
 
         self.set_content(self.split)
 
     def _build_sidebar(self) -> Adw.NavigationPage:
-        toolbar = Adw.ToolbarView()
-        header = Adw.HeaderBar()
-        header.set_title_widget(Gtk.Label(label="Linux Performance Doctor"))
-        header.add_css_class("flat")
-        toolbar.add_top_bar(header)
+        """Sidebar page: flat header bar, section list and the scan control.
 
-        selection = Gtk.SingleSelection(model=Gtk.StringList.new([label for _, label, _ in SECTIONS]))
+        The ToolbarView is constructed with both its top bar and its content
+        and is then used as the NavigationPage child exactly once.
+        """
+        self.sidebar_header = Adw.HeaderBar()
+        self.sidebar_header.set_title_widget(
+            Gtk.Label(label="Linux Performance Doctor"))
+        self.sidebar_header.add_css_class("flat")
+        # Wide layout shows window controls on the content header only; the
+        # collapsed handler flips this on for the narrow layout. Adw.HeaderBar
+        # exposes the buttons split into start/end sides.
+        self.sidebar_header.set_show_start_title_buttons(False)
+        self.sidebar_header.set_show_end_title_buttons(False)
+
+        self.sidebar_selection = Gtk.SingleSelection(
+            model=Gtk.StringList.new(navigation.labels()),
+            autoselect=False)
         factory = Gtk.SignalListItemFactory()
         factory.connect("setup", self._on_row_setup)
         factory.connect("bind", self._on_row_bind)
-        list_view = Gtk.ListView(model=selection, factory=factory)
+        list_view = Gtk.ListView(model=self.sidebar_selection, factory=factory)
         list_view.add_css_class("navigation-sidebar")
         list_view.set_vexpand(True)
-        selection.connect("notify::selected", self._on_selection_changed)
+        self.sidebar_selection.connect("notify::selected", self._on_selection_changed)
 
-        scan_button = Gtk.Button(label="Run scan")
-        scan_button.add_css_class("suggested-action")
-        scan_button.add_css_class("pill")
-        scan_button.connect("clicked", self._on_scan)
-        self._scan_button = scan_button
+        self._scan_button = Gtk.Button()
+        self._scan_button.set_child(
+            Adw.ButtonContent(icon_name="system-run-symbolic", label="Run scan"))
+        self._scan_button.add_css_class("suggested-action")
+        self._scan_button.add_css_class("pill")
+        self._scan_button.connect("clicked", self._on_scan)
 
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        content.set_margin_top(6)
-        content.set_margin_bottom(12)
-        content.set_margin_start(6)
-        content.set_margin_end(6)
-        content.append(list_view)
-        content.append(scan_button)
+        scan_hint = Gtk.Label(label="Read-only · no sudo · about 4 s")
+        scan_hint.add_css_class("caption")
+        scan_hint.add_css_class("dim-label")
+        scan_hint.set_halign(Gtk.Align.CENTER)
+
+        sidebar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        sidebar_box.set_margin_top(6)
+        sidebar_box.set_margin_bottom(12)
+        sidebar_box.set_margin_start(6)
+        sidebar_box.set_margin_end(6)
+        sidebar_box.append(list_view)
+        sidebar_box.append(self._scan_button)
+        sidebar_box.append(scan_hint)
+
+        toolbar = Adw.ToolbarView()
+        toolbar.add_top_bar(self.sidebar_header)
+        toolbar.set_content(sidebar_box)
 
         page = Adw.NavigationPage(child=toolbar)
-        page.set_child(content)
-        page.set_tag("sidebar")
-        self.sidebar_selection = selection
         return page
 
     def _on_row_setup(self, _factory: object, list_item: Gtk.ListItem) -> None:
@@ -115,14 +148,14 @@ class MainWindow(Adw.ApplicationWindow):
     def _on_row_bind(self, _factory: object, list_item: Gtk.ListItem) -> None:
         index = list_item.get_position()
         child = list_item.get_child()
-        if child is None or index >= len(SECTIONS):
+        section = navigation.section_at(index)
+        if child is None or section is None:
             return
-        _key, label, icon_name = SECTIONS[index]
         icon, label_widget = child.get_first_child(), child.get_last_child()
         if icon is not None:
-            icon.set_from_icon_name(icon_name)
+            icon.set_from_icon_name(section.icon_name)
         if label_widget is not None:
-            label_widget.set_text(label)
+            label_widget.set_text(section.title)
 
     def _build_content(self) -> Adw.NavigationPage:
         self.stack = Gtk.Stack()
@@ -141,13 +174,12 @@ class MainWindow(Adw.ApplicationWindow):
         self.status = Gtk.Label(label="No scan run yet.")
         self.status.add_css_class("dim-label")
         self.status.add_css_class("caption")
-
-        self.content_header = Adw.HeaderBar()
-        self._header_label = Gtk.Label(label="Dashboard")
-        self.content_header.set_title_widget(self._header_label)
+        self.status.set_ellipsize(3)  # Pango.EllipsizeMode.END
+        self.status.set_halign(Gtk.Align.START)
 
         self._spinner = Gtk.Spinner()
         self._spinner.set_visible(False)
+
         bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         bottom.set_margin_top(6)
         bottom.set_margin_bottom(6)
@@ -156,13 +188,33 @@ class MainWindow(Adw.ApplicationWindow):
         bottom.append(self.status)
         bottom.append(self._spinner)
 
+        self.content_header = Adw.HeaderBar()
+        self._header_title = Adw.WindowTitle(title=navigation.SECTIONS[0].title, subtitle="")
+        self.content_header.set_title_widget(self._header_title)
+
+        # Narrow layout only: back to the sidebar, and a scan entry point.
+        self._back_button = Gtk.Button()
+        self._back_button.set_icon_name("sidebar-show-symbolic")
+        self._back_button.add_css_class("flat")
+        self._back_button.set_tooltip_text("Show sidebar")
+        self._back_button.set_visible(False)
+        self._back_button.connect("clicked", self._on_back_clicked)
+        self.content_header.pack_start(self._back_button)
+
+        self._header_scan_button = Gtk.Button()
+        self._header_scan_button.set_child(
+            Adw.ButtonContent(icon_name="system-run-symbolic", label="Scan"))
+        self._header_scan_button.add_css_class("flat")
+        self._header_scan_button.set_visible(False)
+        self._header_scan_button.connect("clicked", self._on_scan)
+        self.content_header.pack_end(self._header_scan_button)
+
         toolbar = Adw.ToolbarView()
         toolbar.add_top_bar(self.content_header)
         toolbar.add_bottom_bar(bottom)
         toolbar.set_content(self.stack)
 
         page = Adw.NavigationPage(child=toolbar)
-        page.set_tag("content")
         return page
 
     # -- actions -----------------------------------------------------------
@@ -171,44 +223,78 @@ class MainWindow(Adw.ApplicationWindow):
         self.install_action("win.scan", None, self._on_scan)
         self.install_action("win.export-text", None, self._on_export_text)
         self.install_action("win.export-json", None, self._on_export_json)
+        self.install_action("win.goto-section", "s", self._on_goto_section)
 
-    def _on_scan(self, *_args: object) -> None:
-        self._set_status("Scanning… (CPU/process window, then I/O window)", busy=True)
-        for page in self.pages.values():
-            if hasattr(page, "set_sensitive"):
-                page.set_sensitive(False)
-        started = self.bridge.start(self._on_scan_success, self._on_scan_error)
-        if not started:
-            self._set_status("A scan is already running.", busy=True)
+    # -- navigation --------------------------------------------------------
+    def select_section(self, position: int) -> None:
+        """Switch the visible page to the sidebar entry at `position`.
+
+        Out-of-range and invalid positions are ignored instead of raising, so
+        a stale selection can never crash the window.
+        """
+        section = navigation.section_at(position)
+        if section is None:
+            return
+        self.stack.set_visible_child_name(section.key)
+        self._header_title.set_title(section.title)
+        if self.split.get_collapsed():
+            self.split.set_show_content(True)
+        if self.sidebar_selection.get_selected() != position:
+            self.sidebar_selection.set_selected(position)
+
+    def select_section_by_key(self, key: str) -> None:
+        """Switch to a section by its stack child name; unknown keys are ignored."""
+        position = navigation.index_of(key)
+        if position is not None:
+            self.select_section(position)
 
     def _on_selection_changed(
         self, selection: Gtk.SingleSelection, _pspec: object
     ) -> None:
-        position = selection.get_selected()
-        if position == Gtk.INVALID_LIST_POSITION or position >= len(SECTIONS):
+        self.select_section(selection.get_selected())
+
+    def _on_goto_section(self, _window: object, _action: object, parameter: object) -> None:
+        if parameter is None:
             return
+        self.select_section_by_key(parameter.unpack())
 
-        key, label, _icon = SECTIONS[position]
-        self.stack.set_visible_child_name(key)
-        self._header_label.set_text(label)
+    def _on_collapsed_changed(self, split: Adw.NavigationSplitView, _pspec: object) -> None:
+        # Runs on both `collapsed` and `show-content` changes so the narrow
+        # layout's helpers always match the visible page.
+        collapsed = split.get_collapsed()
+        # Exactly one set of native window controls is visible at a time:
+        # the sidebar header carries them only in the narrow layout.
+        self.sidebar_header.set_show_start_title_buttons(collapsed)
+        self.sidebar_header.set_show_end_title_buttons(collapsed)
+        self._back_button.set_visible(collapsed and split.get_show_content())
+        self._header_scan_button.set_visible(collapsed)
 
-        if self.split.get_collapsed():
-            self.split.set_show_content(True)
+    def _on_back_clicked(self, _button: Gtk.Button) -> None:
+        self.split.set_show_content(False)
+
+    # -- scan --------------------------------------------------------------
+    def _on_scan(self, *_args: object) -> None:
+        if self.bridge.busy():
+            self._set_status("A scan is already running.", busy=True)
+            return
+        self._scan_started = time.monotonic()
+        self._set_status("Scanning — CPU/process window, then I/O window…", busy=True)
+        self._header_title.set_subtitle("Scanning…")
+        self.bridge.start(self._on_scan_success, self._on_scan_error)
 
     def _on_scan_success(self, snapshot: dict) -> None:
         self.snapshot = snapshot
         for page in self.pages.values():
             page.populate(snapshot)
-        self._set_status(f"Snapshot collected at {snapshot.get('generated_at', '')}", busy=False)
-        for page in self.pages.values():
-            if hasattr(page, "set_sensitive"):
-                page.set_sensitive(True)
+        duration = (time.monotonic() - self._scan_started) if self._scan_started else None
+        stamp = vm.timestamp_text(snapshot.get("generated_at", ""))
+        took = f" in {duration:.1f} s" if duration is not None else ""
+        self._set_status(f"Snapshot collected at {stamp}{took}", busy=False)
+        self._header_title.set_subtitle(vm.health(snapshot)["title"])
 
     def _on_scan_error(self, message: str) -> None:
         self._set_status(f"Scan failed: {message}", busy=False)
-        for page in self.pages.values():
-            if hasattr(page, "set_sensitive"):
-                page.set_sensitive(True)
+        self._header_title.set_subtitle("Scan failed")
         dialog = Adw.AlertDialog.new("Scan failed", message)
         dialog.add_response("ok", "OK")
         dialog.present()
@@ -221,6 +307,7 @@ class MainWindow(Adw.ApplicationWindow):
         else:
             self._spinner.stop()
         self._scan_button.set_sensitive(not busy)
+        self._header_scan_button.set_sensitive(not busy)
 
     # -- teardown ----------------------------------------------------------
     def do_close_request(self, *args: object) -> bool:
@@ -229,10 +316,12 @@ class MainWindow(Adw.ApplicationWindow):
         return False  # False lets the default handler close the window
 
     # -- export ------------------------------------------------------------
-    def _on_export_text(self, _widget: object = None, _parameter: object = None) -> None:
+    # install_action invokes handlers as (widget, action_name, parameter);
+    # *_args keeps them usable from menus, buttons and tests alike.
+    def _on_export_text(self, *_args: object) -> None:
         self._export("text")
 
-    def _on_export_json(self, _widget: object = None, _parameter: object = None) -> None:
+    def _on_export_json(self, *_args: object) -> None:
         self._export("json")
 
     def _export(self, kind: str) -> None:
