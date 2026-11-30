@@ -23,6 +23,7 @@ from pathlib import Path
 from gi.repository import Gtk, Adw, Gdk, Gio, GLib
 
 from . import navigation
+from . import identity
 from .backend import ScanBridge
 from . import viewmodel as vm
 from .pages import dashboard as dashboard_mod
@@ -39,16 +40,30 @@ ADW_AUTO_BACK_BUTTON = (Adw.get_major_version() > 1 or Adw.get_minor_version() >
 
 
 def load_css() -> None:
-    """Load the app stylesheet; a missing file is not fatal."""
-    css_path = Path(__file__).parent / "style.css"
-    if not css_path.exists():
-        return
-    provider = Gtk.CssProvider()
-    provider.load_from_file(Gio.File.new_for_path(str(css_path)))
+    """Load the app stylesheet and accent overrides; missing files are not fatal."""
     display = Gdk.Display.get_default()
-    if display is not None:
+    if display is None:
+        return
+    css_path = Path(__file__).parent / "style.css"
+    if css_path.exists():
+        provider = Gtk.CssProvider()
+        provider.load_from_file(Gio.File.new_for_path(str(css_path)))
         Gtk.StyleContext.add_provider_for_display(
             display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    apply_accent(identity.DEFAULT_ACCENT)
+    theme = Gtk.IconTheme.get_for_display(display)
+    theme.add_search_path(str(identity.ICONS_DIR))
+
+
+def apply_accent(accent_key: str) -> None:
+    """Override Adwaita's accent named colours with the chosen palette."""
+    display = Gdk.Display.get_default()
+    if display is None:
+        return
+    provider = Gtk.CssProvider()
+    provider.load_from_string(identity.accent_css(accent_key))
+    Gtk.StyleContext.add_provider_for_display(
+        display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
 
 
 class MainWindow(Adw.ApplicationWindow):
@@ -62,14 +77,19 @@ class MainWindow(Adw.ApplicationWindow):
         self.pages: dict[str, object] = {}
         self._scan_started: float | None = None
 
-        self.set_title("Linux Performance Doctor")
-        self.set_default_size(1200, 780)
+        self.set_title(identity.BRAND_NAME)
+        self.set_default_size(identity.load_preferences().window_width,
+                              identity.load_preferences().window_height)
         self.set_size_request(360, 480)
+        self.set_default_icon_name(identity.APP_ID)
 
         load_css()
+        self._apply_scheme(identity.load_preferences().scheme)
         self._build_layout()
         self._install_actions()
         self.select_section(0)
+        if identity.load_preferences().maximized:
+            self.maximize()
 
     # -- layout ------------------------------------------------------------
     def _build_layout(self) -> None:
@@ -87,14 +107,13 @@ class MainWindow(Adw.ApplicationWindow):
         self.set_content(self.split)
 
     def _build_sidebar(self) -> Adw.NavigationPage:
-        """Sidebar page: flat header bar, section list and the scan control.
+        """Sidebar page: brand block, section list and the scan control.
 
         The ToolbarView is constructed with both its top bar and its content
         and is then used as the NavigationPage child exactly once.
         """
         self.sidebar_header = Adw.HeaderBar()
-        self.sidebar_header.set_title_widget(
-            Gtk.Label(label="Linux Performance Doctor"))
+        self.sidebar_header.set_title_widget(self._brand_widget(compact=True))
         self.sidebar_header.add_css_class("flat")
         # Wide layout shows window controls on the content header only; the
         # collapsed handler flips this on for the narrow layout. Adw.HeaderBar
@@ -139,8 +158,36 @@ class MainWindow(Adw.ApplicationWindow):
         toolbar.set_content(sidebar_box)
 
         page = Adw.NavigationPage(child=toolbar)
-        page.set_title("Linux Performance Doctor")
+        page.set_title(identity.BRAND_NAME)
         return page
+
+    def _brand_widget(self, compact: bool = False) -> Gtk.Widget:
+        """The LPD brand block: pulse mark plus (optionally) product name.
+
+        `compact` is the sidebar-header form (small mark + short name). The
+        full block is available for future wider placements.
+        """
+        mark = Gtk.Image.new_from_file(str(identity.BRAND_MARK_ASSET))
+        mark.set_pixel_size(24 if compact else 32)
+        mark.add_css_class("brand-mark")
+        mark.set_valign(Gtk.Align.CENTER)
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        box.add_css_class("brand-box")
+        box.append(mark)
+        if compact:
+            label = Gtk.Label(label=identity.BRAND_SHORT, xalign=0.0)
+            label.add_css_class("brand-title")
+            box.append(label)
+        else:
+            column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            title = Gtk.Label(label=identity.BRAND_NAME, xalign=0.0)
+            title.add_css_class("brand-title")
+            sub = Gtk.Label(label="System diagnostics", xalign=0.0)
+            sub.add_css_class("brand-sub")
+            column.append(title)
+            column.append(sub)
+            box.append(column)
+        return box
 
     def _on_row_setup(self, _factory: object, list_item: Gtk.ListItem) -> None:
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -218,14 +265,113 @@ class MainWindow(Adw.ApplicationWindow):
         self._header_scan_button.connect("clicked", self._on_scan)
         self.content_header.pack_end(self._header_scan_button)
 
+        self.content_header.pack_end(self._appearance_button())
+
         toolbar = Adw.ToolbarView()
         toolbar.add_top_bar(self.content_header)
         toolbar.add_bottom_bar(bottom)
         toolbar.set_content(self.stack)
 
         page = Adw.NavigationPage(child=toolbar)
-        page.set_title("Linux Performance Doctor")
+        page.set_title(identity.BRAND_NAME)
         return page
+
+    # -- appearance ----------------------------------------------------------
+    def _appearance_button(self) -> Gtk.MenuButton:
+        """Header control for the lightweight appearance preferences."""
+        button = Gtk.MenuButton()
+        button.set_icon_name("color-rotate-symbolic")
+        button.add_css_class("flat")
+        button.set_tooltip_text("Appearance")
+        button.set_popover(self._appearance_popover())
+        return button
+
+    def _appearance_popover(self) -> Gtk.Popover:
+        prefs = identity.load_preferences()
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        panel.set_margin_top(12)
+        panel.set_margin_bottom(12)
+        panel.set_margin_start(12)
+        panel.set_margin_end(12)
+
+        panel.append(Gtk.Label(label="Style", xalign=0.0, halign=Gtk.Align.START))
+        self._scheme_buttons = {}
+        scheme_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL,
+                             spacing=6, homogeneous=True)
+        for key, label in (("system", "System"), ("light", "Light"),
+                           ("dark", "Dark")):
+            b = Gtk.CheckButton(label=label)
+            b.add_css_class("appearance-choice")
+            if prefs.scheme == key:
+                b.set_active(True)
+            b.connect("toggled", self._on_scheme_toggled, key, scheme_row)
+            scheme_row.append(b)
+            self._scheme_buttons[key] = b
+        panel.append(scheme_row)
+
+        panel.append(Gtk.Label(label="Accent", xalign=0.0, halign=Gtk.Align.START))
+        self._accent_buttons = {}
+        accent_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL,
+                             spacing=6, homogeneous=True)
+        for key in identity.ACCENTS:
+            b = Gtk.CheckButton(label=identity.ACCENTS[key].label)
+            b.add_css_class("appearance-choice")
+            if prefs.accent == key:
+                b.set_active(True)
+            b.connect("toggled", self._on_accent_toggled, key, accent_row)
+            accent_row.append(b)
+            self._accent_buttons[key] = b
+        panel.append(accent_row)
+
+        hint = Gtk.Label(label="Preferences persist across sessions.",
+                         xalign=0.0, wrap=True)
+        hint.add_css_class("caption")
+        hint.add_css_class("dim-label")
+        panel.append(hint)
+        return Gtk.Popover(child=panel)
+
+    def _exclusive_select(self, row: Gtk.Box, chosen: Gtk.CheckButton) -> None:
+        """Deactivate every sibling choice button except `chosen`.
+
+        GTK 4.18 removed radio-button grouping APIs; segmented-choice pills
+        keep exclusivity through this tiny handler-side invariant. Handlers
+        return early on deactivation, so this cannot recurse.
+        """
+        child = row.get_first_child()
+        while child is not None:
+            if isinstance(child, Gtk.CheckButton) and child is not chosen \
+                    and child.get_active():
+                child.set_active(False)
+            child = child.get_next_sibling()
+
+    def _on_scheme_toggled(self, button: Gtk.CheckButton, key: str,
+                           row: Gtk.Box) -> None:
+        if not button.get_active():
+            return
+        self._exclusive_select(row, button)
+        self._apply_scheme(key)
+        self._persist(scheme=key)
+
+    def _apply_scheme(self, key: str) -> None:
+        style = Adw.StyleManager.get_default()
+        mapping = {"light": Adw.ColorScheme.FORCE_LIGHT,
+                   "dark": Adw.ColorScheme.FORCE_DARK,
+                   "system": Adw.ColorScheme.DEFAULT}
+        style.set_color_scheme(mapping.get(key, Adw.ColorScheme.DEFAULT))
+
+    def _on_accent_toggled(self, button: Gtk.CheckButton, key: str,
+                           row: Gtk.Box) -> None:
+        if not button.get_active():
+            return
+        self._exclusive_select(row, button)
+        apply_accent(key)
+        self._persist(accent=key)
+
+    def _persist(self, **changes: object) -> None:
+        prefs = identity.load_preferences()
+        for field, value in changes.items():
+            setattr(prefs, field, value)
+        identity.save_preferences(prefs)
 
     # -- actions -----------------------------------------------------------
     def _install_actions(self) -> None:
@@ -323,8 +469,21 @@ class MainWindow(Adw.ApplicationWindow):
     # -- teardown ----------------------------------------------------------
     def do_close_request(self, *args: object) -> bool:
         # do_close_request runs before widgets are torn down, unlike do_destroy.
+        self._save_window_state()
         self.bridge.shutdown()
         return False  # False lets the default handler close the window
+
+    def _save_window_state(self) -> None:
+        """Persist size/maximized state; non-critical failures are swallowed."""
+        try:
+            width, height = self.get_default_size()
+            prefs = identity.load_preferences()
+            prefs.window_width = max(width, 360)
+            prefs.window_height = max(height, 480)
+            prefs.maximized = self.is_maximized()
+            identity.save_preferences(prefs)
+        except Exception:  # noqa: BLE001 - never block close on preferences
+            pass
 
     # -- export ------------------------------------------------------------
     # install_action invokes handlers as (widget, action_name, parameter);

@@ -3,19 +3,31 @@
 The view-model logic is pure Python and always runs. Widget-building tests are
 skipped when GTK4/Libadwaita are unavailable (e.g. CI on the CLI matrix), but
 execute locally so the native UI is still verified on GTK-capable hosts.
+
+Set ``LPD_REQUIRE_GTK=1`` to make an unavailable GTK stack a hard error
+instead of a skip. The dedicated CI GUI job sets it so a runner that silently
+lost its typelibs cannot report a green, fully skipped suite.
 """
 from __future__ import annotations
 import json
+import os
 import threading
 import time
 import unittest
 from unittest.mock import patch
 
 from linux_performance_doctor import cli
+from linux_performance_doctor.gui import identity
 from linux_performance_doctor.gui import viewmodel as vm
 from linux_performance_doctor.gui.compat import have_gtk
 
 GTK = have_gtk()
+REQUIRE_GTK = os.environ.get("LPD_REQUIRE_GTK") == "1"
+if REQUIRE_GTK and not GTK:
+    raise RuntimeError(
+        "LPD_REQUIRE_GTK=1 but GTK4/Libadwaita typelibs are unavailable. "
+        "Install python3-gi, gir1.2-gtk-4.0 and gir1.2-adw-1, and run under "
+        "a display or Xvfb (see .github/workflows/ci.yml).")
 
 
 def sample_snapshot():
@@ -430,6 +442,14 @@ class WindowConfigurationTests(unittest.TestCase):
         cls.GLib = GLib
         from linux_performance_doctor.gui.window import MainWindow
         cls.MainWindow = MainWindow
+        # Geometry assertions must not depend on the developer's real
+        # preferences file (a persisted "maximized": true would defeat the
+        # narrow-layout breakpoint before the test can resize the window).
+        cls._prefs_patch = patch(
+            'linux_performance_doctor.gui.window.identity.load_preferences',
+            return_value=identity.Preferences())
+        cls._prefs_patch.start()
+        cls.addClassCleanup(cls._prefs_patch.stop)
         cls.app = Adw.Application(
             application_id='io.github.kingpinisroot.LinuxPerformanceDoctor.Tests.Config',
             flags=Gio.ApplicationFlags.NON_UNIQUE)

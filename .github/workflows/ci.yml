@@ -5,10 +5,14 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   tests:
-    name: Python ${{ matrix.python-version }}
+    name: Tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -30,5 +34,158 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
+      # This matrix verifies the CLI and all GTK-free logic. Widget/window
+      # tests skip here because no GTK stack is installed; the `gui` job below
+      # runs them for real and fails if any of them is skipped.
       - name: Run test suite
-        run: pytest -v
+        run: python -m pytest -v -rs
+
+      - name: Record GTK coverage location
+        if: always()
+        run: |
+          {
+            echo "### GTK coverage"
+            echo
+            echo "GTK4/Libadwaita widget tests are not exercised in this job."
+            echo "They run in the **GUI tests (GTK4, Libadwaita, Xvfb)** job,"
+            echo "which fails if a GTK-dependent test is skipped."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  gui:
+    name: GUI tests (GTK4, Libadwaita, Xvfb)
+    runs-on: ubuntu-24.04
+    env:
+      NO_AT_BRIDGE: "1"
+      GDK_BACKEND: x11
+      GSK_RENDERER: cairo
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      LPD_REQUIRE_GTK: "1"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install GTK4, Libadwaita, Xvfb, and screenshot tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            python3-venv python3-gi python3-gi-cairo \
+            gir1.2-gtk-4.0 gir1.2-adw-1 \
+            xvfb ffmpeg libgl1-mesa-dri
+
+      - name: Create virtualenv with access to system GTK bindings
+        run: |
+          python3 -m venv --system-site-packages .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/pip install -e ".[dev]"
+
+      - name: Verify GTK4/Libadwaita start on Xvfb
+        run: |
+          xvfb-run -a -s "-screen 0 1280x900x24" \
+            .venv/bin/python - <<'PY'
+          import gi
+          gi.require_version("Gtk", "4.0")
+          gi.require_version("Adw", "1")
+          from gi.repository import Adw, Gtk
+
+          if not Gtk.init_check():
+              raise SystemExit("GTK could not open the Xvfb display")
+          Adw.init()
+          print("GTK", Gtk.MAJOR_VERSION, Gtk.MINOR_VERSION,
+                Gtk.MICRO_VERSION)
+          print("libadwaita", Adw.MAJOR_VERSION, Adw.MINOR_VERSION,
+                Adw.MICRO_VERSION)
+          PY
+
+      - name: Run full test suite with GTK tests enabled
+        run: |
+          xvfb-run -a -s "-screen 0 1280x900x24" \
+            .venv/bin/python -m pytest -v -rs \
+            --junitxml=gui-junit.xml
+
+      # A green run with skipped GTK tests would overstate GUI coverage.
+      - name: Fail if any test was skipped
+        run: |
+          .venv/bin/python - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("gui-junit.xml").getroot()
+          cases = list(root.iter("testcase"))
+          skipped = [c for c in cases if c.find("skipped") is not None]
+          failed = [c for c in cases
+                    if c.find("failure") is not None
+                    or c.find("error") is not None]
+
+          print(f"test cases: {len(cases)}  skipped: {len(skipped)}  "
+                f"failed: {len(failed)}")
+          for case in skipped:
+              print("  skipped:", case.get("classname"), case.get("name"))
+          if not cases or skipped or failed:
+              raise SystemExit(
+                  "GUI job requires every test to run and pass; "
+                  "skipped GTK tests do not count as GUI coverage.")
+          PY
+
+      - name: GUI smoke test (real window, real scan)
+        run: |
+          scripts/gui-smoke.sh "$RUNNER_TEMP/smoke-shots"
+
+      - name: Upload GUI smoke screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gui-smoke-screenshots
+          path: ${{ runner.temp }}/smoke-shots
+          if-no-files-found: warn
+          retention-days: 14
+
+  package:
+    name: Build and verify wheel
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install build tooling
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install build
+
+      - name: Build sdist and wheel
+        run: python -m build
+
+      - name: Verify wheel resources
+        run: python scripts/verify-wheel.py dist/*.whl
+
+      - name: Install wheel and smoke-test the CLI
+        run: |
+          python -m venv .venv-wheel
+          .venv-wheel/bin/pip install --quiet dist/*.whl
+          .venv-wheel/bin/lpdoctor scan --interval 0.1 > report.txt
+          grep -q "Linux Performance Doctor" report.txt
+          .venv-wheel/bin/python - <<'PY'
+          from linux_performance_doctor.gui import identity
+
+          assert (identity.GUI_DIR / "style.css").is_file()
+          assert identity.APP_ICON_ASSET.is_file()
+          assert identity.APP_ICON_PNG_ASSET.is_file()
+          assert identity.BRAND_MARK_ASSET.is_file()
+          assert identity.APP_ICON_THEME_FILE.is_file()
+          assert identity.APP_ICON_THEME_PNG_FILE.is_file()
+          print("installed package resources are present")
+          PY
+
+      - name: Upload distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: distributions
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14

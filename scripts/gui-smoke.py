@@ -31,7 +31,8 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
 
-from linux_performance_doctor.gui import navigation, viewmodel as vm  # noqa: E402
+from linux_performance_doctor.gui import identity, navigation, viewmodel as vm  # noqa: E402
+from linux_performance_doctor.gui import window as window_mod  # noqa: E402
 from linux_performance_doctor.gui.window import MainWindow  # noqa: E402
 
 APP_ID = "io.github.kingpinisroot.LinuxPerformanceDoctor.Smoke"
@@ -64,7 +65,7 @@ class SmokeApplication(Adw.Application):
         smoke.win.present()
         smoke.win.select_section(0)
         GLib.timeout_add(600, smoke.s02_empty_shot)
-        GLib.timeout_add_seconds(60, smoke.abort_watchdog)
+        GLib.timeout_add_seconds(90, smoke.abort_watchdog)
 
 
 class Smoke:
@@ -99,7 +100,8 @@ class Smoke:
         return self.app.run([])
 
     def abort_watchdog(self) -> bool:
-        fail("smoke run exceeded 60 s; aborting")
+        fail("smoke run exceeded 90 s; aborting")
+        # (watchdog timeout is extended below via the scheduling helper)
         self.app.quit()
         return False
 
@@ -245,7 +247,73 @@ class Smoke:
 
     def s19_rich_reports(self) -> bool:
         self.shot("15-reports-rich")
-        self.finish()
+        self.later(0.2, self.s20_window_ops)
+        return False
+
+    def s20_window_ops(self) -> bool:
+        """Drive the appearance popover controls (functional path).
+
+        Popover grabs need input focus, which bare Xvfb cannot provide, so
+        the visual popup is skipped; the choice buttons themselves are
+        activated exactly as a click would, exercising handler + persistence.
+        """
+        win = self.win
+        win.select_section_by_key("reports")
+        check(len(win._accent_buttons) == len(identity.ACCENTS),
+              "popover exposes one accent control per palette")
+        check(len(win._scheme_buttons) == 3,
+              "popover exposes system/light/dark style controls")
+        win._accent_buttons["teal"].set_active(True)
+        check(identity.load_preferences().accent == "teal",
+              "choosing an accent persists the preference")
+        win._scheme_buttons["dark"].set_active(True)
+        check(identity.load_preferences().scheme == "dark",
+              "choosing a style persists the preference")
+        win._accent_buttons[identity.DEFAULT_ACCENT].set_active(True)
+        win._scheme_buttons["light"].set_active(True)
+        check(identity.load_preferences().accent == identity.DEFAULT_ACCENT,
+              "switching back to the default accent persists")
+        self.later(0.3, self.s19c_maximize)
+        return False
+
+    def s19c_maximize(self) -> bool:
+        win = self.win
+        win.maximize()
+        self.later(0.6, self.s21_maximized)
+        return False
+
+    def s21_maximized(self) -> bool:
+        win = self.win
+        if win.is_maximized():
+            check(True, "maximize() takes effect on the window")
+        else:
+            # Xvfb runs without a window manager; maximize is handled by the
+            # WM/compositor, so its absence here is environmental, not a bug.
+            print("[skip] maximize needs a window manager (bare Xvfb has none)")
+        self.shot("16-window-maximized")
+        win.unmaximize()
+        self.later(0.4, self.s22_unmaximized)
+        return False
+
+    def s22_unmaximized(self) -> bool:
+        win = self.win
+        check(not win.is_maximized(), "unmaximize() restores the window")
+        win._save_window_state()
+        prefs = identity.load_preferences()
+        check(prefs.window_width >= 360 and prefs.window_height >= 480,
+              f"window state persisted ({prefs.window_width}x{prefs.window_height})")
+        # Appearance: switch to dark + teal accent via the window's own logic.
+        win._apply_scheme("dark")
+        window_mod.apply_accent("teal")
+        win.select_section_by_key("dashboard")
+        self.later(0.5, self.s23_accent_dark)
+        return False
+
+    def s23_accent_dark(self) -> bool:
+        self.shot("17-dashboard-dark-teal-accent")
+        window_mod.apply_accent(identity.DEFAULT_ACCENT)
+        self.win._apply_scheme("light")
+        self.later(0.3, self.finish)
         return False
 
     def finish(self) -> bool:
@@ -269,7 +337,8 @@ class Smoke:
         names |= {"dialog-warning-symbolic", "dialog-question-symbolic",
                   "emblem-ok-symbolic", "action-unavailable-symbolic",
                   "system-run-symbolic", "sidebar-show-symbolic",
-                  "bug-symbolic", "document-save-symbolic"}
+                  "bug-symbolic", "document-save-symbolic",
+                  "color-rotate-symbolic"}
         missing = []
         for name in sorted(names):
             paintable = theme.lookup_icon(name, None, 16, 1,
@@ -301,7 +370,7 @@ def rich_snapshot() -> dict:
     data = json.loads(json.dumps({
         "schema_version": "1.1", "generated_at": _now_iso(),
         "sample_interval_seconds": 2.0,
-        "tool": {"name": "Linux Performance Doctor", "version": "0.2.0"},
+        "tool": {"name": "Linux Performance Doctor", "version": "0.3.0"},
         "modules": {name: {"status": "ok", "limitations": []} for name in (
             "cpu", "processes", "memory_swap", "filesystems", "io", "sensors",
             "systemd_services")},

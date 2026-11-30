@@ -107,6 +107,7 @@ class ReportsPage(Adw.Bin):
         buffer = text.get_buffer()
         buffer.set_text(vm.report_text(snapshot))
         frame.set_child(text)
+        frame.add_css_class("report-preview")
         container = Gtk.ScrolledWindow()
         container.set_child(frame)
         container.set_vexpand(True)

@@ -1,0 +1,6 @@
+# Source-distribution payload beyond what setuptools detects automatically.
+include CONTRIBUTING.md
+recursive-include docs *.md *.png
+recursive-include scripts *.py *.sh
+recursive-include tests *.py
+recursive-include tests/fixtures *

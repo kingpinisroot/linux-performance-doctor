@@ -81,16 +81,17 @@ def status_hero(health: dict[str, Any]) -> Adw.Bin:
     """Dashboard headline card: status icon, title and one-line explanation.
 
     `health` is the view model's ``health()`` shape; the bin carries a
-    ``hero-<css>`` class so the stylesheet can tint the icon per state.
+    ``hero-<css>`` class so the stylesheet can tint icon and wash per state.
     """
-    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
-    box.set_margin_top(16)
-    box.set_margin_bottom(16)
-    box.set_margin_start(18)
-    box.set_margin_end(18)
+    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
+    box.set_margin_top(20)
+    box.set_margin_bottom(20)
+    box.set_margin_start(20)
+    box.set_margin_end(20)
     icon = Gtk.Image(icon_name=health.get("icon", "dialog-question-symbolic"))
-    icon.set_pixel_size(34)
+    icon.set_pixel_size(40)
     icon.add_css_class("hero-icon")
+    icon.set_valign(Gtk.Align.CENTER)
     box.append(icon)
     labels = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
     title = Gtk.Label(label=health.get("title", ""), xalign=0.0)
@@ -102,9 +103,51 @@ def status_hero(health: dict[str, Any]) -> Adw.Bin:
     box.append(labels)
     hero = Adw.Bin(child=box)
     hero.set_hexpand(True)
-    hero.add_css_class("card")
+    hero.add_css_class("hero")
     hero.add_css_class(f"hero-{health.get('css', 'incomplete')}")
     return hero
+
+
+def stat_tile(label: str, value: str, state: str = "normal",
+              available: bool = True) -> Gtk.FlowBoxChild:
+    """One quick-stat tile: label, big readout, small state bar.
+
+    The value text carries the band class (``ok`` / ``elevated`` /
+    ``critical`` / ``unknown``) so colouring stays in the stylesheet.
+    """
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+    box.set_halign(Gtk.Align.CENTER)
+    box.set_valign(Gtk.Align.CENTER)
+    name = Gtk.Label(label=label.upper())
+    name.add_css_class("caption")
+    name.add_css_class("dim-label")
+    name.add_css_class("numeric")
+    box.append(name)
+    readout = Gtk.Label(label=value if available else "n/a")
+    readout.add_css_class("stat-value")
+    readout.add_css_class("numeric")
+    readout.add_css_class({"elevated": "elevated", "critical": "critical",
+                           "normal": "ok"}.get(state if available else "", "unknown"))
+    box.append(readout)
+    tile = Adw.Bin(child=box)
+    tile.add_css_class("stat-tile")
+    child = Gtk.FlowBoxChild()
+    child.set_child(tile)
+    child.set_focusable(False)
+    return child
+
+
+def stat_row(tiles: Sequence[Gtk.FlowBoxChild], max_columns: int = 4) -> Gtk.FlowBox:
+    """A wrapping row of ``stat_tile`` children."""
+    flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True)
+    flow.set_min_children_per_line(2)
+    flow.set_max_children_per_line(max_columns)
+    flow.set_column_spacing(8)
+    flow.set_row_spacing(8)
+    flow.set_halign(Gtk.Align.FILL)
+    for tile in tiles:
+        flow.append(tile)
+    return flow
 
 
 def caption(text: str) -> Gtk.Label:
@@ -195,6 +238,7 @@ def table(columns: list[str], rows: list[list[str]], height: int = 160) -> Gtk.S
     for row in rows:
         store.append(_Row(row))
     view = Gtk.ColumnView(model=Gtk.NoSelection(model=store))
+    view.add_css_class("data-table")
     for index, column_title in enumerate(columns):
         factory = Gtk.SignalListItemFactory()
         factory.connect("setup", _cell_setup)

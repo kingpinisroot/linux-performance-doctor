@@ -11,8 +11,8 @@ from gi.repository import GLib, Gtk, Adw
 
 from .. import viewmodel as vm
 from ..widgets import (action_row, badge, caption, coverage_grid, coverage_tile,
-                       gauge_row, group, page_box, scrolled, status_hero,
-                       status_page, state_css, clamped)
+                       gauge_row, group, page_box, scrolled, stat_row, stat_tile,
+                       status_hero, status_page, state_css, clamped)
 
 
 class DashboardPage(Adw.Bin):
@@ -31,6 +31,7 @@ class DashboardPage(Adw.Bin):
         box = page_box()
 
         box.append(self._hero(data))
+        box.append(self._quick_stats(data))
         box.append(self._utilisation(data))
         box.append(self._storage_and_temperature(data))
         box.append(self._findings(data))
@@ -49,6 +50,13 @@ class DashboardPage(Adw.Bin):
             stamp_row.append(caption(stamp))
             column.append(stamp_row)
         return column
+
+    def _quick_stats(self, data: dict) -> Gtk.Widget:
+        """At-a-glance readouts mirrored from the utilisation gauges."""
+        tiles = [stat_tile(g["label"], g["text"], state=g["state"],
+                           available=g["available"])
+                 for g in data["gauges"]]
+        return stat_row(tiles)
 
     def _utilisation(self, data: dict) -> Adw.PreferencesGroup:
         utilisation = group("Utilisation", "Averages over the scan's sampling windows.")
