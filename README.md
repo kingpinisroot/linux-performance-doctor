@@ -6,9 +6,9 @@
 
 Linux Performance Doctor is a local, read-only Linux diagnostic tool written in Python. It samples system state across several subsystems and reports measurements, limitations, and conservative findings in text or JSON.
 
-A native GTK4 / Libadwaita desktop frontend is available for Linux systems with a graphical session. It is a presentation layer over the same engine and adds no diagnostic logic of its own.
-
 ![Dashboard after a scan](docs/screenshots/dashboard-real-scan.png)
+
+A native GTK4 / Libadwaita desktop frontend is available for Linux systems with a graphical session. It is a presentation layer over the same engine and adds no diagnostic logic of its own.
 
 ## Safety and scope
 
