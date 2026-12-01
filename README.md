@@ -1,13 +1,11 @@
-# <h1 align="center">Linux Performance Doctor</h1>
+<h1 align="center">Linux Performance Doctor</h1>
 
 <p align="center">
-  <code>>_</code> Read-only CLI for Linux performance triage.
+  <img src="https://img.shields.io/badge/Interface-CLI-303030?style=for-the-badge&logo=gnometerminal&logoColor=white" alt="CLI" />
+  <img src="https://img.shields.io/badge/CI-passing-2DA44E?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI passing" />
+  <img src="https://img.shields.io/badge/Python-3.10--3.13-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10–3.13" />
+  <img src="https://img.shields.io/badge/License-MIT-97C900?style=for-the-badge" alt="MIT License" />
 </p>
-
-![CLI](https://img.shields.io/badge/_-CLI-black?style=flat-square&logo=gnometerminal)
-[![CI](https://github.com/kingpinisroot/linux-performance-doctor/actions/workflows/ci.yml/badge.svg)](https://github.com/kingpinisroot/linux-performance-doctor/actions/workflows/ci.yml)
-[![Python 3.10–3.13](https://img.shields.io/badge/python-3.10%E2%80%933.13-blue.svg)](https://www.python.org/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 Linux Performance Doctor is a local, read-only Linux diagnostic tool written in Python. It samples system state across several subsystems and reports measurements, limitations, and conservative findings in text or JSON.
 
