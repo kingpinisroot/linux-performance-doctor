@@ -1,5 +1,10 @@
-# Linux Performance Doctor
+# <h1 align="center">Linux Performance Doctor</h1>
 
+<p align="center">
+  <code>>_</code> Read-only CLI for Linux performance triage.
+</p>
+
+![CLI](https://img.shields.io/badge/_-CLI-black?style=flat-square&logo=gnometerminal)
 [![CI](https://github.com/kingpinisroot/linux-performance-doctor/actions/workflows/ci.yml/badge.svg)](https://github.com/kingpinisroot/linux-performance-doctor/actions/workflows/ci.yml)
 [![Python 3.10–3.13](https://img.shields.io/badge/python-3.10%E2%80%933.13-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
